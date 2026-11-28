@@ -18,6 +18,8 @@ export function isOverlayOpen(): boolean {
  * FR-ACT-6, FR-CAP-4: Closes the overlay and releases the screen capture from RAM.
  */
 export function closeOverlay(): void {
+  const wasOpen = isOverlayOpen();
+
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     try {
       overlayWindow.webContents.send('clear-capture');
@@ -30,6 +32,10 @@ export function closeOverlay(): void {
 
   // FR-CAP-4: Discard capture bitmap from memory immediately
   currentCapture = null;
+
+  if (wasOpen) {
+    console.log('[DrawSearch] Overlay closed');
+  }
 }
 
 /**
@@ -41,6 +47,7 @@ export async function openOverlay(): Promise<void> {
   }
 
   isCapturing = true;
+  console.log('[DrawSearch] Capture triggered');
 
   try {
     // FR-CAP-1, FR-CAP-3: Capture screen matching physical pixels under mouse
@@ -105,6 +112,7 @@ export async function openOverlay(): Promise<void> {
     overlayWindow.webContents.send('display-capture', payload);
     overlayWindow.show();
     overlayWindow.focus();
+    console.log('[DrawSearch] Overlay shown');
   } catch (error) {
     console.error('[DrawSearch] Error displaying overlay:', error);
     closeOverlay();

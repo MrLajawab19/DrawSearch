@@ -29,20 +29,25 @@ export function registerCaptureHotkey(options: HotkeyOptions): boolean {
 
   // FR-ACT-4: If registration fails, show a notification explaining why
   if (!success) {
-    console.error(`[DrawSearch] Failed to register global hotkey: ${shortcut}`);
+    const reason = `Shortcut '${shortcut}' could not be registered (may be in use by another application)`;
+    console.error(`[DrawSearch] Failed to register global hotkey: ${reason}`);
 
     if (Notification.isSupported()) {
-      const notification = new Notification({
-        title: 'DrawSearch: Hotkey Conflict',
-        body: `Could not register hotkey (${shortcut}). It is likely in use by another application.`,
-      });
-      notification.show();
+      try {
+        const notification = new Notification({
+          title: 'DrawSearch: Hotkey Conflict',
+          body: reason,
+        });
+        notification.show();
+      } catch (err) {
+        console.error('[DrawSearch] Failed to show notification:', err);
+      }
     }
 
     return false;
   }
 
-  console.log(`[DrawSearch] Global hotkey registered successfully: ${shortcut}`);
+  console.log(`[DrawSearch] Hotkey registered (${shortcut})`);
   return true;
 }
 

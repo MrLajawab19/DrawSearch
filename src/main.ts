@@ -20,32 +20,58 @@ if (!gotTheLock) {
 }
 
 // FR-ACT-2: Run silently in background without showing any main window
-app.whenReady().then(() => {
-  // Initialize IPC communication for overlay
-  setupOverlayIpc();
+app
+  .whenReady()
+  .then(() => {
+    try {
+      console.log('[DrawSearch] App ready');
 
-  // FR-ACT-2: System tray icon with Capture and Quit menu
-  createSystemTray({
-    onCapture: () => {
-      void toggleOverlay();
-    },
-    onQuit: () => {
-      closeOverlay();
-      app.quit();
-    },
+      // 1. Initialize IPC communication for overlay
+      try {
+        setupOverlayIpc();
+      } catch (ipcError) {
+        console.error('[DrawSearch] Failed to setup overlay IPC:', ipcError);
+      }
+
+      // 2. FR-ACT-2: System tray icon with Capture and Quit menu
+      try {
+        createSystemTray({
+          onCapture: () => {
+            void toggleOverlay();
+          },
+          onQuit: () => {
+            closeOverlay();
+            app.quit();
+          },
+        });
+      } catch (trayError) {
+        console.error('[DrawSearch] Tray initialization failed:', trayError);
+      }
+
+      // 3. FR-ACT-1, FR-ACT-4: Register global hotkey (default Ctrl+Shift+Space)
+      // Resilient: runs regardless of tray status
+      try {
+        registerCaptureHotkey({
+          shortcut: 'Ctrl+Shift+Space',
+          onTrigger: () => {
+            // FR-ACT-6: Pressing hotkey again closes overlay; otherwise triggers capture
+            void toggleOverlay();
+          },
+        });
+      } catch (hotkeyError) {
+        console.error('[DrawSearch] Hotkey initialization failed:', hotkeyError);
+      }
+
+      console.log(
+        '[DrawSearch] Walking skeleton initialized and running in background.',
+      );
+    } catch (startupError) {
+      console.error('[DrawSearch] Unexpected error during startup:', startupError);
+    }
+  })
+  .catch((readyError) => {
+    console.error('[DrawSearch] app.whenReady failed:', readyError);
   });
-
-  // FR-ACT-1, FR-ACT-4: Register global hotkey (default Ctrl+Shift+Space)
-  registerCaptureHotkey({
-    shortcut: 'Ctrl+Shift+Space',
-    onTrigger: () => {
-      // FR-ACT-6: Pressing hotkey again closes overlay; otherwise triggers capture
-      void toggleOverlay();
-    },
-  });
-
-  console.log('[DrawSearch] Walking skeleton initialized and running in background.');
-});
 
 // FR-ACT-2: Do not quit when overlay closes. App lives in system tray.
 app.on('window-all-closed', () => {
@@ -53,6 +79,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
-  unregisterCaptureHotkeys();
-  destroySystemTray();
+  try {
+    unregisterCaptureHotkeys();
+    destroySystemTray();
+  } catch (err) {
+    console.error('[DrawSearch] Error during cleanup on quit:', err);
+  }
 });

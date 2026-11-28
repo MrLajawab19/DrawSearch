@@ -1,4 +1,5 @@
 import { Menu, nativeImage, Tray, type NativeImage } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 
 export interface TrayCallbacks {
@@ -11,16 +12,7 @@ let tray: Tray | null = null;
 /**
  * Creates an in-memory 32x32 crisp tray icon with a search lasso motif.
  */
-function getOrCreateTrayIcon(): NativeImage {
-  const assetsDir = path.join(__dirname, '../assets');
-  const iconPath = path.join(assetsDir, 'icon.png');
-
-  // If icon already exists on disk, use it
-  if (fs.existsSync(iconPath)) {
-    return nativeImage.createFromPath(iconPath);
-  }
-
-  // Generate 32x32 BGRA bitmap
+function createProgrammaticIcon(): NativeImage {
   const size = 32;
   const buffer = Buffer.alloc(size * size * 4);
   const cx = 13;
@@ -62,12 +54,51 @@ function getOrCreateTrayIcon(): NativeImage {
     }
   }
 
-  const icon = nativeImage.createFromBitmap(buffer, {
+  return nativeImage.createFromBitmap(buffer, {
     width: size,
     height: size,
   });
+}
 
-  return icon;
+/**
+ * Creates a plain 16x16 fallback nativeImage icon if custom rendering fails.
+ */
+function createFallbackPlainIcon(): NativeImage {
+  const size = 16;
+  const buffer = Buffer.alloc(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    buffer[i * 4] = 255; // Blue
+    buffer[i * 4 + 1] = 160; // Green
+    buffer[i * 4 + 2] = 0; // Red
+    buffer[i * 4 + 3] = 255; // Alpha
+  }
+  return nativeImage.createFromBitmap(buffer, { width: size, height: size });
+}
+
+/**
+ * Retrieves icon from disk if present, otherwise returns programmatic in-memory icon.
+ */
+function getOrCreateTrayIcon(): NativeImage {
+  const possiblePaths = [
+    path.join(__dirname, '../assets/icon.png'),
+    path.join(__dirname, '../../src/assets/icon.png'),
+    path.join(process.cwd(), 'src/assets/icon.png'),
+  ];
+
+  for (const iconPath of possiblePaths) {
+    try {
+      if (fs.existsSync(iconPath)) {
+        const img = nativeImage.createFromPath(iconPath);
+        if (!img.isEmpty()) {
+          return img;
+        }
+      }
+    } catch {
+      // Continue to next path or programmatic generator
+    }
+  }
+
+  return createProgrammaticIcon();
 }
 
 /**
@@ -75,42 +106,69 @@ function getOrCreateTrayIcon(): NativeImage {
  *
  * Implements:
  * - FR-ACT-2: Background execution with tray icon and Capture, Quit menu.
+ * - Resilient fallback to a plain nativeImage if icon creation fails.
  */
-export function createSystemTray(callbacks: TrayCallbacks): Tray {
+export function createSystemTray(callbacks: TrayCallbacks): Tray | null {
   if (tray) {
     return tray;
   }
 
-  const icon = getOrCreateTrayIcon();
-  tray = new Tray(icon);
-  tray.setToolTip('DrawSearch (Ctrl+Shift+Space to Capture)');
+  try {
+    let icon: NativeImage;
+    try {
+      icon = getOrCreateTrayIcon();
+    } catch (iconError) {
+      console.warn(
+        '[DrawSearch] Failed to create custom tray icon, falling back to plain icon:',
+        iconError,
+      );
+      icon = createFallbackPlainIcon();
+    }
 
-  // FR-ACT-2: Menu items: Capture, Quit
-  const contextMenu = Menu.buildFromTemplate([
-    {
-      label: 'Capture',
-      accelerator: 'Ctrl+Shift+Space',
-      click: () => {
-        callbacks.onCapture();
+    try {
+      tray = new Tray(icon);
+    } catch (trayErr) {
+      console.warn(
+        '[DrawSearch] Tray creation with custom icon failed, falling back to plain icon:',
+        trayErr,
+      );
+      const fallbackIcon = createFallbackPlainIcon();
+      tray = new Tray(fallbackIcon);
+    }
+
+    tray.setToolTip('DrawSearch (Ctrl+Shift+Space to Capture)');
+
+    // FR-ACT-2: Menu items: Capture, Quit
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: 'Capture',
+        accelerator: 'Ctrl+Shift+Space',
+        click: () => {
+          callbacks.onCapture();
+        },
       },
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit',
-      click: () => {
-        callbacks.onQuit();
+      { type: 'separator' },
+      {
+        label: 'Quit',
+        click: () => {
+          callbacks.onQuit();
+        },
       },
-    },
-  ]);
+    ]);
 
-  tray.setContextMenu(contextMenu);
+    tray.setContextMenu(contextMenu);
 
-  // Left click on tray icon toggles capture
-  tray.on('click', () => {
-    callbacks.onCapture();
-  });
+    // Left click on tray icon toggles capture
+    tray.on('click', () => {
+      callbacks.onCapture();
+    });
 
-  return tray;
+    console.log('[DrawSearch] Tray created');
+    return tray;
+  } catch (error) {
+    console.error('[DrawSearch] System tray creation failed entirely:', error);
+    return null;
+  }
 }
 
 export function destroySystemTray(): void {
