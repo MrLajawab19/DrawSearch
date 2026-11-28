@@ -16,6 +16,7 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "release": "electron-forge release",
+    "test": "vitest run",
     "lint": "oxlint && oxfmt --check",
     "lint:fix": "oxlint --fix && oxfmt --write",
     "typecheck": "tsc --noEmit"
@@ -35,7 +36,8 @@
     "oxfmt": "^0.41.0",
     "oxlint": "^1.95.0",
     "typescript": "^6.0.3",
-    "vite": "^8.4.0"
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "electron-squirrel-startup": "^1.0.1"

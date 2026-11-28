@@ -75,18 +75,6 @@ export async function captureScreenUnderCursor(): Promise<ScreenCaptureResult> {
     throw new Error('Failed to obtain thumbnail for target display.');
   }
 
-  const captureSize = matchedSource.thumbnail.getSize();
-
-  // Temporary debug logging (FR-CAP-1, FR-CAP-3)
-  console.log('[DrawSearch Debug] display.bounds:', display.bounds);
-  console.log('[DrawSearch Debug] display.size:', display.size);
-  console.log('[DrawSearch Debug] scaleFactor:', scaleFactor);
-  console.log(
-    '[DrawSearch Debug] capture image width/height:',
-    captureSize.width,
-    captureSize.height,
-  );
-
   // FR-CAP-4, C-1: Convert to base64 Data URL in RAM; never written to disk.
   const dataUrl = matchedSource.thumbnail.toDataURL();
 

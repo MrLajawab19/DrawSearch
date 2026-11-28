@@ -101,13 +101,6 @@ export async function openOverlay(): Promise<void> {
       height: bounds.height,
     });
 
-    // Forward renderer debug logs to main terminal
-    overlayWindow.webContents.on('console-message', (_event, _level, message) => {
-      if (message.startsWith('[DrawSearch Debug]')) {
-        console.log(message);
-      }
-    });
-
     // Ensure overlay stays above taskbars and fullscreen windows
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
     overlayWindow.setVisibleOnAllWorkspaces(true);
@@ -158,9 +151,6 @@ export async function openOverlay(): Promise<void> {
     // Focus overlay window immediately so input is captured
     overlayWindow.focus();
     console.log('[DrawSearch] Overlay focused');
-
-    // Debug logging for window bounds
-    console.log('[DrawSearch Debug] window bounds:', overlayWindow.getBounds());
     console.log('[DrawSearch] Overlay shown');
   } catch (error) {
     console.error('[DrawSearch] Error displaying overlay:', error);

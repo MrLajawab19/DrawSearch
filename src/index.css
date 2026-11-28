@@ -55,6 +55,17 @@ body {
   pointer-events: none;
 }
 
+/* FR-SEL-1: Transparent canvas sized to window with touch-action: none */
+#selection-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  touch-action: none;
+  cursor: crosshair;
+}
+
 /* Status hint pill */
 #status-hint {
   position: absolute;
@@ -77,6 +88,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.12);
   pointer-events: none;
   opacity: 0.95;
+  transition: opacity 0.2s ease;
 }
 
 .badge-dot {
@@ -103,4 +115,57 @@ kbd {
   font-size: 11px;
   color: #f1f5f9;
   font-family: inherit;
+}
+
+/* Requirement 6: Test preview panel in bottom-right corner */
+#test-preview-panel {
+  position: absolute;
+  bottom: 24px;
+  right: 24px;
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: 12px;
+  color: #f8fafc;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 320px;
+  z-index: 1000;
+  pointer-events: auto;
+}
+
+#test-preview-panel.hidden {
+  display: none;
+}
+
+.preview-header {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #38bdf8;
+}
+
+#preview-canvas {
+  max-width: 260px;
+  max-height: 180px;
+  object-fit: contain;
+  background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 12px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  display: block;
+}
+
+.preview-meta {
+  font-size: 11px;
+  color: #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.4;
 }

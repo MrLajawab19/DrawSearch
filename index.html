@@ -11,11 +11,23 @@
       <img id="capture-image" alt="Frozen Screen Capture" draggable="false" />
       <!-- FR-CAP-2: Dimmed backdrop layer -->
       <div id="dimmed-layer"></div>
+      <!-- FR-SEL-1: Selection canvas for freehand drawing -->
+      <canvas id="selection-canvas"></canvas>
       <!-- Status hint pill -->
       <div id="status-hint">
         <span class="badge-dot"></span>
         <span class="badge-text">DrawSearch · Frozen screen</span>
-        <span class="badge-keys">Press <kbd>Esc</kbd> or <kbd>Ctrl+Alt+S</kbd> to exit</span>
+        <span class="badge-keys">Draw a shape around anything · Hold <kbd>Shift</kbd> for rect · <kbd>Esc</kbd> to cancel</span>
+      </div>
+      <!-- Requirement 6: Diagnostic preview panel -->
+      <div id="test-preview-panel" class="hidden">
+        <div class="preview-header">Selection Preview</div>
+        <canvas id="preview-canvas"></canvas>
+        <div class="preview-meta">
+          <div id="preview-points">Points: 0</div>
+          <div id="preview-box-css">Box (CSS): 0 × 0</div>
+          <div id="preview-box-img">Box (Image): 0 × 0 (+16px margin)</div>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/renderer.ts"></script>
