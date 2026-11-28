@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DrawSearch Overlay</title>
+  </head>
+  <body>
+    <div id="overlay-root">
+      <!-- FR-CAP-2: Frozen capture image -->
+      <img id="capture-image" alt="Frozen Screen Capture" draggable="false" />
+      <!-- FR-CAP-2: Dimmed backdrop layer -->
+      <div id="dimmed-layer"></div>
+      <!-- Status hint pill -->
+      <div id="status-hint">
+        <span class="badge-dot"></span>
+        <span class="badge-text">DrawSearch · Frozen screen</span>
+        <span class="badge-keys">Press <kbd>Esc</kbd> or <kbd>Ctrl+Shift+Space</kbd> to exit</span>
+      </div>
+    </div>
+    <script type="module" src="/src/renderer.ts"></script>
+  </body>
+</html>
