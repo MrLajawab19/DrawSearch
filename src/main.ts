@@ -33,9 +33,24 @@ app
         console.error('[DrawSearch] Failed to setup overlay IPC:', ipcError);
       }
 
-      // 2. FR-ACT-2: System tray icon with Capture and Quit menu
+      // 2. FR-ACT-1, FR-ACT-4: Register global hotkey (default Ctrl+Alt+S, fallback Ctrl+Shift+X)
+      let registeredShortcut: string | null = null;
+      try {
+        const result = registerCaptureHotkey({
+          onTrigger: () => {
+            // FR-ACT-6: Pressing hotkey again closes overlay; otherwise triggers capture
+            void toggleOverlay();
+          },
+        });
+        registeredShortcut = result.registeredShortcut;
+      } catch (hotkeyError) {
+        console.error('[DrawSearch] Hotkey initialization failed:', hotkeyError);
+      }
+
+      // 3. FR-ACT-2: System tray icon with Capture and Quit menu
       try {
         createSystemTray({
+          shortcut: registeredShortcut || undefined,
           onCapture: () => {
             void toggleOverlay();
           },
@@ -46,20 +61,6 @@ app
         });
       } catch (trayError) {
         console.error('[DrawSearch] Tray initialization failed:', trayError);
-      }
-
-      // 3. FR-ACT-1, FR-ACT-4: Register global hotkey (default Ctrl+Shift+Space)
-      // Resilient: runs regardless of tray status
-      try {
-        registerCaptureHotkey({
-          shortcut: 'Ctrl+Shift+Space',
-          onTrigger: () => {
-            // FR-ACT-6: Pressing hotkey again closes overlay; otherwise triggers capture
-            void toggleOverlay();
-          },
-        });
-      } catch (hotkeyError) {
-        console.error('[DrawSearch] Hotkey initialization failed:', hotkeyError);
       }
 
       console.log(

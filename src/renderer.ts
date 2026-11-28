@@ -74,12 +74,28 @@ function clearCapture(): void {
 }
 
 // FR-ACT-6: Pressing Esc closes the overlay and releases capture
-window.addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Escape') {
-    clearCapture();
-    window.electronAPI?.closeOverlay();
-  }
-});
+// Call event.preventDefault() so no keystrokes leak to apps underneath
+window.addEventListener(
+  'keydown',
+  (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      clearCapture();
+      window.electronAPI?.closeOverlay();
+      return;
+    }
+    event.preventDefault();
+  },
+  { capture: true },
+);
+
+window.addEventListener(
+  'keyup',
+  (event: KeyboardEvent) => {
+    event.preventDefault();
+  },
+  { capture: true },
+);
 
 // Setup IPC event listeners
 if (window.electronAPI) {

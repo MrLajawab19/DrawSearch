@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export interface TrayCallbacks {
+  shortcut?: string;
   onCapture: () => void;
   onQuit: () => void;
 }
@@ -136,13 +137,14 @@ export function createSystemTray(callbacks: TrayCallbacks): Tray | null {
       tray = new Tray(fallbackIcon);
     }
 
-    tray.setToolTip('DrawSearch (Ctrl+Shift+Space to Capture)');
+    const shortcut = callbacks.shortcut || 'Ctrl+Alt+S';
+    tray.setToolTip(`DrawSearch (${shortcut} to Capture)`);
 
     // FR-ACT-2: Menu items: Capture, Quit
     const contextMenu = Menu.buildFromTemplate([
       {
         label: 'Capture',
-        accelerator: 'Ctrl+Shift+Space',
+        accelerator: shortcut,
         click: () => {
           callbacks.onCapture();
         },
