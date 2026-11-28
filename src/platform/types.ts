@@ -9,10 +9,16 @@ export interface DisplayBounds {
   height: number;
 }
 
+export interface DisplaySize {
+  width: number;
+  height: number;
+}
+
 // FR-CAP-1, FR-CAP-3: Display info with physical resolution and scaling
 export interface DisplayInfo {
   id: number | string;
   bounds: DisplayBounds;
+  size: DisplaySize;
   scaleFactor: number;
   physicalWidth: number;
   physicalHeight: number;

@@ -72,11 +72,27 @@ export async function openOverlay(): Promise<void> {
       hasShadow: false,
       backgroundColor: '#00000000',
       show: false, // Show once ready
+      enableLargerThanScreen: true,
       webPreferences: {
         preload: path.join(__dirname, 'preload.cjs'),
         contextIsolation: true,
         nodeIntegration: false,
       },
+    });
+
+    // 2. Call setBounds() again after creation so Windows DPI handling cannot shift or shrink it
+    overlayWindow.setBounds({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+    });
+
+    // Forward renderer debug logs to main terminal
+    overlayWindow.webContents.on('console-message', (_event, _level, message) => {
+      if (message.startsWith('[DrawSearch Debug]')) {
+        console.log(message);
+      }
     });
 
     // Ensure overlay stays above taskbars and fullscreen windows
@@ -111,7 +127,18 @@ export async function openOverlay(): Promise<void> {
 
     overlayWindow.webContents.send('display-capture', payload);
     overlayWindow.show();
+
+    // Re-assert setBounds after showing to counteract any OS repositioning
+    overlayWindow.setBounds({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+    });
     overlayWindow.focus();
+
+    // Debug logging for window bounds
+    console.log('[DrawSearch Debug] window bounds:', overlayWindow.getBounds());
     console.log('[DrawSearch] Overlay shown');
   } catch (error) {
     console.error('[DrawSearch] Error displaying overlay:', error);
