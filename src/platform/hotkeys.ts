@@ -18,16 +18,16 @@ export function getActiveHotkey(): string | null {
 }
 
 /**
- * Registers the global capture hotkey with primary and fallback support.
+ * Registers the global capture hotkey trying candidates in order.
  *
  * Implements:
- * - FR-ACT-1: Global hotkey registration (default Ctrl+Alt+S, fallback Ctrl+Shift+X).
- * - FR-ACT-4: Conflict detection and fallback path.
+ * - FR-ACT-1: Global hotkey registration.
+ * - FR-ACT-4: Conflict detection and fallback path through candidate combinations.
  */
 export function registerCaptureHotkey(
   options: HotkeyRegistrationOptions,
 ): HotkeyRegistrationResult {
-  const config = options.config || APP_CONFIG.hotkeys;
+  const candidates = options.config?.candidates || APP_CONFIG.hotkeys.candidates;
 
   // Unregister existing shortcut if previously registered
   if (activeShortcut && globalShortcut.isRegistered(activeShortcut)) {
@@ -40,43 +40,58 @@ export function registerCaptureHotkey(
     options.onTrigger();
   };
 
-  // 1. Try primary shortcut (default Ctrl+Alt+S)
-  let registered = false;
-  let targetShortcut = config.primary;
+  let registeredShortcut: string | null = null;
 
-  if (globalShortcut.register(targetShortcut, triggerHandler)) {
-    registered = true;
-    activeShortcut = targetShortcut;
-  } else {
-    console.warn(
-      `[DrawSearch] Failed to register primary hotkey (${config.primary}). Trying fallback (${config.fallback})...`,
+  for (const combo of candidates) {
+    const regResult = globalShortcut.register(combo, triggerHandler);
+    const isReg = globalShortcut.isRegistered(combo);
+
+    // Requirement 1: log register() and isRegistered() for every candidate combo
+    console.log(
+      `[DrawSearch] globalShortcut.register("${combo}"): ${regResult}, isRegistered: ${isReg}`,
     );
 
-    // 2. Try fallback shortcut (Ctrl+Shift+X)
-    targetShortcut = config.fallback;
-    if (globalShortcut.register(targetShortcut, triggerHandler)) {
-      registered = true;
-      activeShortcut = targetShortcut;
+    if (regResult && isReg) {
+      registeredShortcut = combo;
+      activeShortcut = combo;
+      break;
+    }
+
+    if (isReg) {
+      globalShortcut.unregister(combo);
     }
   }
 
-  if (registered && activeShortcut) {
-    console.log(`[DrawSearch] Hotkey registered (${activeShortcut})`);
-    return { success: true, registeredShortcut: activeShortcut };
+  if (registeredShortcut) {
+    console.log(`[DrawSearch] Hotkey registered (${registeredShortcut})`);
+
+    // Requirement 3: Show desktop notification at startup saying which hotkey is active
+    if (Notification.isSupported()) {
+      try {
+        new Notification({
+          title: 'DrawSearch Active',
+          body: `Capture hotkey active: ${registeredShortcut}`,
+        }).show();
+      } catch (err) {
+        console.error('[DrawSearch] Failed to show startup notification:', err);
+      }
+    }
+
+    return { success: true, registeredShortcut };
   }
 
-  // Both shortcuts failed
-  const reason = `Both primary (${config.primary}) and fallback (${config.fallback}) hotkeys failed to register. They may conflict with other applications.`;
-  console.error(`[DrawSearch] Failed to register global hotkey: ${reason}`);
+  // Requirement 4: If none register, show notification and keep tray fallback
+  const reason = `None of the candidate hotkeys could be registered (${candidates.join(', ')}). Click the system tray icon to capture.`;
+  console.warn(`[DrawSearch] ${reason}`);
 
   if (Notification.isSupported()) {
     try {
       new Notification({
         title: 'DrawSearch: Hotkey Conflict',
-        body: reason,
+        body: 'No hotkey could be registered. Use the system tray icon to capture.',
       }).show();
     } catch (err) {
-      console.error('[DrawSearch] Failed to show notification:', err);
+      console.error('[DrawSearch] Failed to show fallback notification:', err);
     }
   }
 

@@ -137,18 +137,26 @@ export function createSystemTray(callbacks: TrayCallbacks): Tray | null {
       tray = new Tray(fallbackIcon);
     }
 
-    const shortcut = callbacks.shortcut || 'Ctrl+Alt+S';
-    tray.setToolTip(`DrawSearch (${shortcut} to Capture)`);
+    const shortcut = callbacks.shortcut;
+    if (shortcut) {
+      tray.setToolTip(`DrawSearch (${shortcut} to Capture)`);
+    } else {
+      tray.setToolTip('DrawSearch (Click to Capture)');
+    }
 
     // FR-ACT-2: Menu items: Capture, Quit
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Capture',
-        accelerator: shortcut,
-        click: () => {
-          callbacks.onCapture();
-        },
+    const captureMenuItem: Electron.MenuItemConstructorOptions = {
+      label: 'Capture',
+      click: () => {
+        callbacks.onCapture();
       },
+    };
+    if (shortcut) {
+      captureMenuItem.accelerator = shortcut;
+    }
+
+    const contextMenu = Menu.buildFromTemplate([
+      captureMenuItem,
       { type: 'separator' },
       {
         label: 'Quit',

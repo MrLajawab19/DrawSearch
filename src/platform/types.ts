@@ -34,4 +34,5 @@ export interface ScreenCaptureResult {
 export interface CapturePayload {
   dataUrl: string;
   display: DisplayInfo;
+  activeHotkey?: string | null;
 }

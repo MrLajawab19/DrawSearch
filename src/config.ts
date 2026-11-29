@@ -3,9 +3,15 @@
  * Keeps hotkeys and preferences in a single place for future user settings (FR-SET-1).
  */
 
+export const HOTKEY_CANDIDATES: readonly string[] = [
+  'Ctrl+Alt+S',
+  'Ctrl+Shift+X',
+  'Ctrl+Alt+D',
+  'Ctrl+Shift+Alt+S',
+] as const;
+
 export interface HotkeyConfig {
-  primary: string;
-  fallback: string;
+  candidates: readonly string[];
 }
 
 export interface AppConfig {
@@ -13,9 +19,7 @@ export interface AppConfig {
 }
 
 export const APP_CONFIG: AppConfig = {
-  // FR-ACT-1: Default global hotkey avoiding Space or plain browser letters
   hotkeys: {
-    primary: 'Ctrl+Alt+S',
-    fallback: 'Ctrl+Shift+X',
+    candidates: HOTKEY_CANDIDATES,
   },
 };

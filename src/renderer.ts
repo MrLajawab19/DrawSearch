@@ -48,6 +48,7 @@ const copyBtnText = document.getElementById('copy-btn-text');
 const extractedTextArea = document.getElementById(
   'extracted-text-area',
 ) as HTMLTextAreaElement | null;
+const badgeKeys = document.getElementById('badge-keys');
 
 let ctx: CanvasRenderingContext2D | null = null;
 if (selectionCanvas) {
@@ -131,6 +132,14 @@ function displayCapture(payload: CapturePayload): void {
 
   captureImage.src = payload.dataUrl;
   captureImage.style.display = 'block';
+
+  if (badgeKeys) {
+    if (payload.activeHotkey) {
+      badgeKeys.innerHTML = `Draw a shape around anything · Hold <kbd>Shift</kbd> for rect · <kbd>${payload.activeHotkey}</kbd> or <kbd>Esc</kbd> to exit`;
+    } else {
+      badgeKeys.innerHTML = `Draw a shape around anything · Hold <kbd>Shift</kbd> for rect · <kbd>Esc</kbd> to exit`;
+    }
+  }
 
   resizeCanvas();
 }

@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 import { recognizeSelection } from '../ocr/ocrService';
+import { getActiveHotkey } from '../platform/hotkeys';
 import { captureScreenUnderCursor } from '../platform/screenCapture';
 import type { CapturePayload, ScreenCaptureResult } from '../platform/types';
 import type { OcrRequestPayload } from '../types';
@@ -124,6 +125,7 @@ export async function openOverlay(): Promise<void> {
     const payload: CapturePayload = {
       dataUrl: capture.dataUrl,
       display: capture.display,
+      activeHotkey: getActiveHotkey(),
     };
 
     overlayWindow.webContents.send('display-capture', payload);
@@ -173,6 +175,7 @@ export function setupOverlayIpc(): void {
     const payload: CapturePayload = {
       dataUrl: currentCapture.dataUrl,
       display: currentCapture.display,
+      activeHotkey: getActiveHotkey(),
     };
     return payload;
   });
