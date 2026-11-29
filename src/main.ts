@@ -7,6 +7,7 @@ import {
   setupOverlayIpc,
   toggleOverlay,
 } from './overlay/overlayManager';
+import { initOcrWorker, terminateOcrWorker } from './ocr/ocrService';
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -63,6 +64,9 @@ app
         console.error('[DrawSearch] Tray initialization failed:', trayError);
       }
 
+      // 4. FR-OCR-1: Initialize offline OCR worker in background
+      void initOcrWorker();
+
       console.log(
         '[DrawSearch] Walking skeleton initialized and running in background.',
       );
@@ -83,6 +87,7 @@ app.on('will-quit', () => {
   try {
     unregisterCaptureHotkeys();
     destroySystemTray();
+    void terminateOcrWorker();
   } catch (err) {
     console.error('[DrawSearch] Error during cleanup on quit:', err);
   }

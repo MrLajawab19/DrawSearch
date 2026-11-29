@@ -37,13 +37,17 @@ const captureImage = document.getElementById(
 const selectionCanvas = document.getElementById(
   'selection-canvas',
 ) as HTMLCanvasElement | null;
-const testPreviewPanel = document.getElementById('test-preview-panel');
-const previewCanvas = document.getElementById(
-  'preview-canvas',
+const resultPanel = document.getElementById('result-panel');
+const cropPreviewCanvas = document.getElementById(
+  'crop-preview-canvas',
 ) as HTMLCanvasElement | null;
-const previewPoints = document.getElementById('preview-points');
-const previewBoxCss = document.getElementById('preview-box-css');
-const previewBoxImg = document.getElementById('preview-box-img');
+const ocrStatusText = document.getElementById('ocr-status-text');
+const ocrTimingText = document.getElementById('ocr-timing-text');
+const copyBtn = document.getElementById('copy-btn') as HTMLButtonElement | null;
+const copyBtnText = document.getElementById('copy-btn-text');
+const extractedTextArea = document.getElementById(
+  'extracted-text-area',
+) as HTMLTextAreaElement | null;
 
 let ctx: CanvasRenderingContext2D | null = null;
 if (selectionCanvas) {
@@ -143,10 +147,13 @@ function clearCapture(): void {
   captureImage.style.display = 'none';
 }
 
+let activeOcrSessionId = 0;
+
 /**
- * Clears active selection, canvas overlay, and test preview.
+ * Clears active selection, canvas overlay, and OCR result panel.
  */
 function clearSelection(): void {
+  activeOcrSessionId++;
   selectionState = {
     active: false,
     polygon: [],
@@ -162,8 +169,11 @@ function clearSelection(): void {
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
   }
 
-  if (testPreviewPanel) {
-    testPreviewPanel.classList.add('hidden');
+  if (resultPanel) {
+    resultPanel.classList.add('hidden');
+  }
+  if (extractedTextArea) {
+    extractedTextArea.value = '';
   }
 }
 
@@ -268,80 +278,279 @@ function renderFinalSelection(): void {
 }
 
 /**
- * Requirement 6: Displays test preview panel in corner with cropped selection
- * where pixels outside the shape are rendered transparent.
+ * Requirement 6: Displays thumbnail of selection cropped to polygon with transparent exterior.
  */
-function renderTestPreview(): void {
+function renderCropThumbnail(): void {
   if (
-    !previewCanvas ||
-    !testPreviewPanel ||
+    !cropPreviewCanvas ||
     !captureImage ||
-    selectionState.polygon.length < 3
+    selectionState.polygon.length < 3 ||
+    captureImage.naturalWidth <= 0
   ) {
     return;
   }
 
-  const { cssBoundingBox, polygon, physicalBoundingBox, expandedPhysicalBox } =
-    selectionState;
-
-  if (cssBoundingBox.width <= 0 || cssBoundingBox.height <= 0) {
-    return;
-  }
-
-  // Size preview canvas to CSS bounding box
-  const pw = Math.max(1, Math.round(cssBoundingBox.width));
-  const ph = Math.max(1, Math.round(cssBoundingBox.height));
-  previewCanvas.width = pw;
-  previewCanvas.height = ph;
-
-  const pCtx = previewCanvas.getContext('2d');
+  const { cssBoundingBox, polygon, physicalBoundingBox } = selectionState;
+  const pCtx = cropPreviewCanvas.getContext('2d');
   if (!pCtx) {
     return;
   }
 
-  pCtx.clearRect(0, 0, pw, ph);
+  const targetW = cropPreviewCanvas.width;
+  const targetH = cropPreviewCanvas.height;
+  pCtx.clearRect(0, 0, targetW, targetH);
 
-  // Clip preview to polygon relative to the bounding box origin
+  const srcW = Math.max(1, physicalBoundingBox.width);
+  const srcH = Math.max(1, physicalBoundingBox.height);
+  const scale = Math.min(targetW / srcW, targetH / srcH);
+  const destW = Math.max(1, srcW * scale);
+  const destH = Math.max(1, srcH * scale);
+  const destX = (targetW - destW) / 2;
+  const destY = (targetH - destH) / 2;
+
   pCtx.save();
   pCtx.beginPath();
-  pCtx.moveTo(polygon[0].x - cssBoundingBox.x, polygon[0].y - cssBoundingBox.y);
+  const scaleFactor = captureDimensions.scaleFactor || 1;
+  const startX = destX + (polygon[0].x - cssBoundingBox.x) * scaleFactor * scale;
+  const startY = destY + (polygon[0].y - cssBoundingBox.y) * scaleFactor * scale;
+  pCtx.moveTo(startX, startY);
   for (let i = 1; i < polygon.length; i++) {
-    pCtx.lineTo(
-      polygon[i].x - cssBoundingBox.x,
-      polygon[i].y - cssBoundingBox.y,
-    );
+    const px = destX + (polygon[i].x - cssBoundingBox.x) * scaleFactor * scale;
+    const py = destY + (polygon[i].y - cssBoundingBox.y) * scaleFactor * scale;
+    pCtx.lineTo(px, py);
   }
   pCtx.closePath();
   pCtx.clip();
 
-  // Draw slice from the full frozen capture image
-  if (captureImage.naturalWidth > 0 && captureImage.naturalHeight > 0) {
-    pCtx.drawImage(
-      captureImage,
-      physicalBoundingBox.x,
-      physicalBoundingBox.y,
-      physicalBoundingBox.width,
-      physicalBoundingBox.height,
-      0,
-      0,
-      pw,
-      ph,
-    );
-  }
+  pCtx.drawImage(
+    captureImage,
+    physicalBoundingBox.x,
+    physicalBoundingBox.y,
+    physicalBoundingBox.width,
+    physicalBoundingBox.height,
+    destX,
+    destY,
+    destW,
+    destH,
+  );
   pCtx.restore();
+}
 
-  // Update metadata labels
-  if (previewPoints) {
-    previewPoints.textContent = `Points: ${polygon.length}`;
-  }
-  if (previewBoxCss) {
-    previewBoxCss.textContent = `Box (CSS): ${Math.round(cssBoundingBox.width)} × ${Math.round(cssBoundingBox.height)}`;
-  }
-  if (previewBoxImg) {
-    previewBoxImg.textContent = `Box (Image): ${Math.round(expandedPhysicalBox.width)} × ${Math.round(expandedPhysicalBox.height)} (+16px margin)`;
+/**
+ * Requirement 6: Positions result panel next to selection, clamped inside viewport.
+ */
+function positionResultPanel(cssBox: BoundingBox): void {
+  if (!resultPanel) {
+    return;
   }
 
-  testPreviewPanel.classList.remove('hidden');
+  const panelWidth = 360;
+  const panelHeight = 220;
+  const margin = 14;
+  const screenWidth = window.innerWidth;
+  const screenHeight = window.innerHeight;
+
+  // Try placing to the right of the selection
+  let x = cssBox.x + cssBox.width + margin;
+  let y = cssBox.y;
+
+  // If overflows right side, try placing to the left
+  if (x + panelWidth > screenWidth - margin) {
+    x = cssBox.x - panelWidth - margin;
+  }
+
+  // If overflows left as well, place below or above
+  if (x < margin) {
+    x = Math.max(margin, Math.min(screenWidth - panelWidth - margin, cssBox.x));
+    y = cssBox.y + cssBox.height + margin;
+    if (y + panelHeight > screenHeight - margin) {
+      y = cssBox.y - panelHeight - margin;
+    }
+  }
+
+  // Final viewport clamping: never off-screen
+  x = Math.max(margin, Math.min(screenWidth - panelWidth - margin, x));
+  y = Math.max(margin, Math.min(screenHeight - panelHeight - margin, y));
+
+  resultPanel.style.left = `${Math.round(x)}px`;
+  resultPanel.style.top = `${Math.round(y)}px`;
+}
+
+/**
+ * FR-OCR-1..4, NFR-PR-1: Executes local OCR off UI thread with in-memory crop.
+ */
+async function executeOcrForSelection(): Promise<void> {
+  if (
+    !captureImage ||
+    !resultPanel ||
+    !extractedTextArea ||
+    selectionState.polygon.length < 3 ||
+    captureImage.naturalWidth <= 0
+  ) {
+    return;
+  }
+
+  const sessionId = ++activeOcrSessionId;
+  const { cssBoundingBox, expandedPhysicalBox, physicalPolygon } = selectionState;
+
+  positionResultPanel(cssBoundingBox);
+  renderCropThumbnail();
+
+  if (ocrStatusText) {
+    ocrStatusText.textContent = 'Reading text...';
+  }
+  if (ocrTimingText) {
+    ocrTimingText.textContent = '';
+  }
+  extractedTextArea.value = '';
+  extractedTextArea.placeholder = 'Reading text...';
+  extractedTextArea.disabled = true;
+
+  if (copyBtn && copyBtnText) {
+    copyBtn.disabled = true;
+    copyBtn.classList.remove('copied');
+    copyBtnText.textContent = 'Copy';
+  }
+
+  resultPanel.classList.remove('hidden');
+
+  try {
+    const cropWidth = Math.max(1, Math.round(expandedPhysicalBox.width));
+    const cropHeight = Math.max(1, Math.round(expandedPhysicalBox.height));
+
+    // FR-OCR-3: If crop is small (text height under ~30px), upscale 2x to 3x before OCR
+    let ocrScale = 1;
+    if (cropHeight < 35 || cropWidth < 50) {
+      ocrScale = 3;
+    } else if (cropHeight < 70) {
+      ocrScale = 2;
+    }
+
+    const canvasW = cropWidth * ocrScale;
+    const canvasH = cropHeight * ocrScale;
+
+    // In-memory offscreen canvas (zero disk I/O)
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = canvasW;
+    cropCanvas.height = canvasH;
+    const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+    if (!cropCtx) {
+      throw new Error('Failed to get offscreen 2D canvas context.');
+    }
+
+    cropCtx.imageSmoothingEnabled = true;
+    cropCtx.imageSmoothingQuality = 'high';
+    cropCtx.drawImage(
+      captureImage,
+      expandedPhysicalBox.x,
+      expandedPhysicalBox.y,
+      cropWidth,
+      cropHeight,
+      0,
+      0,
+      canvasW,
+      canvasH,
+    );
+
+    // FR-OCR-3: Convert to grayscale
+    const imgData = cropCtx.getImageData(0, 0, canvasW, canvasH);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const gray = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      d[i] = gray;
+      d[i + 1] = gray;
+      d[i + 2] = gray;
+    }
+    cropCtx.putImageData(imgData, 0, 0);
+
+    const cropDataUrl = cropCanvas.toDataURL('image/png');
+
+    // Run OCR via IPC off the UI thread
+    const result = await window.electronAPI.recognizeText({
+      cropDataUrl,
+      physicalPolygon,
+      cropOffset: { x: expandedPhysicalBox.x, y: expandedPhysicalBox.y },
+      scale: ocrScale,
+    });
+
+    // Discard stale result if user cleared or drew another selection
+    if (sessionId !== activeOcrSessionId || !selectionState.active) {
+      return;
+    }
+
+    extractedTextArea.disabled = false;
+    extractedTextArea.value = result.text;
+
+    if (result.text.length > 0) {
+      if (ocrStatusText) {
+        ocrStatusText.textContent = `Found ${result.wordCount} word${result.wordCount === 1 ? '' : 's'}`;
+      }
+      if (ocrTimingText) {
+        ocrTimingText.textContent = `${result.durationMs}ms`;
+      }
+      if (copyBtn) {
+        copyBtn.disabled = false;
+      }
+      // Focus textarea and select text so user can easily edit or copy
+      extractedTextArea.focus();
+      extractedTextArea.select();
+    } else {
+      if (ocrStatusText) {
+        ocrStatusText.textContent = 'No text found';
+      }
+      if (ocrTimingText) {
+        ocrTimingText.textContent = `${result.durationMs}ms`;
+      }
+      extractedTextArea.placeholder = 'No text detected in selection';
+      if (copyBtn) {
+        copyBtn.disabled = true;
+      }
+    }
+  } catch (error) {
+    if (sessionId !== activeOcrSessionId) {
+      return;
+    }
+    console.error('[DrawSearch] OCR failed:', error);
+    if (ocrStatusText) {
+      ocrStatusText.textContent = 'OCR error';
+    }
+    extractedTextArea.disabled = false;
+    extractedTextArea.placeholder = 'Failed to recognize text';
+  }
+}
+
+/**
+ * FR-CPY-1: Copies extracted text to clipboard and closes overlay.
+ */
+async function copyExtractedText(): Promise<void> {
+  if (!extractedTextArea) {
+    return;
+  }
+  const text = extractedTextArea.value;
+  if (!text) {
+    return;
+  }
+
+  try {
+    if (window.electronAPI?.copyToClipboard) {
+      await window.electronAPI.copyToClipboard(text);
+    } else {
+      await navigator.clipboard.writeText(text);
+    }
+
+    if (copyBtn && copyBtnText) {
+      copyBtn.classList.add('copied');
+      copyBtnText.textContent = '✓ Copied!';
+    }
+
+    // Small delay so user sees feedback, then close overlay
+    setTimeout(() => {
+      clearCapture();
+      window.electronAPI?.closeOverlay();
+    }, 320);
+  } catch (err) {
+    console.error('[DrawSearch] Copy failed:', err);
+  }
 }
 
 /**
@@ -377,7 +586,7 @@ function finalizeSelection(rawPolygon: Point[]): void {
     selectionState;
 
   renderFinalSelection();
-  renderTestPreview();
+  void executeOcrForSelection();
 }
 
 /**
@@ -468,14 +677,22 @@ function setupPointerEvents(): void {
 
 setupPointerEvents();
 
+if (copyBtn) {
+  copyBtn.addEventListener('click', () => {
+    void copyExtractedText();
+  });
+}
+
 /**
- * FR-ACT-6: Keyboard handling
- * - Requirement 7: Esc first clears active selection; second Esc closes overlay.
+ * FR-ACT-6, FR-ACB-3: Keyboard handling
+ * - Requirement 7: Enter or Ctrl+C in the panel copies the text, then closes the overlay.
+ * - Requirement 7: Esc first clears active selection, then closes the overlay.
  * - Call event.preventDefault() so no keystrokes leak to apps underneath.
  */
 window.addEventListener(
   'keydown',
   (event: KeyboardEvent) => {
+    // Esc: first clears selection, then closes overlay
     if (event.key === 'Escape') {
       event.preventDefault();
       if (selectionState.active) {
@@ -486,6 +703,33 @@ window.addEventListener(
       }
       return;
     }
+
+    const isPanelActive =
+      selectionState.active &&
+      resultPanel &&
+      !resultPanel.classList.contains('hidden');
+
+    if (isPanelActive) {
+      // Enter in panel copies text and closes overlay (Shift+Enter inserts newline in textarea)
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        void copyExtractedText();
+        return;
+      }
+
+      // Ctrl+C / Cmd+C in panel copies text and closes overlay
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        void copyExtractedText();
+        return;
+      }
+
+      // Allow typing and editing inside the textarea
+      if (event.target === extractedTextArea) {
+        return;
+      }
+    }
+
     // Prevent unhandled keys from propagating
     event.preventDefault();
   },
@@ -495,6 +739,9 @@ window.addEventListener(
 window.addEventListener(
   'keyup',
   (event: KeyboardEvent) => {
+    if (event.target === extractedTextArea) {
+      return;
+    }
     event.preventDefault();
   },
   { capture: true },

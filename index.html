@@ -19,14 +19,37 @@
         <span class="badge-text">DrawSearch · Frozen screen</span>
         <span class="badge-keys">Draw a shape around anything · Hold <kbd>Shift</kbd> for rect · <kbd>Esc</kbd> to cancel</span>
       </div>
-      <!-- Requirement 6: Diagnostic preview panel -->
-      <div id="test-preview-panel" class="hidden">
-        <div class="preview-header">Selection Preview</div>
-        <canvas id="preview-canvas"></canvas>
-        <div class="preview-meta">
-          <div id="preview-points">Points: 0</div>
-          <div id="preview-box-css">Box (CSS): 0 × 0</div>
-          <div id="preview-box-img">Box (Image): 0 × 0 (+16px margin)</div>
+      <!-- Phase 4: OCR Result Panel (FR-CPY-1, FR-OCR-1..4) -->
+      <div id="result-panel" class="hidden" role="region" aria-label="OCR Results">
+        <div class="panel-header">
+          <div class="header-left">
+            <canvas id="crop-preview-canvas" width="44" height="44" title="Selection preview"></canvas>
+            <div class="status-group">
+              <div id="ocr-status-text" class="status-text">Reading text...</div>
+              <div id="ocr-timing-text" class="timing-text"></div>
+            </div>
+          </div>
+          <div class="header-right">
+            <button id="copy-btn" class="copy-button" type="button" title="Copy text (Enter or Ctrl+C)">
+              <svg class="copy-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="copy-btn-text">Copy</span>
+            </button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <textarea
+            id="extracted-text-area"
+            class="ocr-textarea"
+            placeholder="Reading text..."
+            spellcheck="false"
+            rows="5"
+          ></textarea>
+        </div>
+        <div class="panel-footer">
+          <span class="footer-hint"><kbd>Enter</kbd> or <kbd>Ctrl+C</kbd> to copy &amp; close · <kbd>Esc</kbd> to clear</span>
         </div>
       </div>
     </div>

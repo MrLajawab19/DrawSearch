@@ -1,7 +1,9 @@
 import { BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
+import { recognizeSelection } from '../ocr/ocrService';
 import { captureScreenUnderCursor } from '../platform/screenCapture';
 import type { CapturePayload, ScreenCaptureResult } from '../platform/types';
+import type { OcrRequestPayload } from '../types';
 
 let overlayWindow: BrowserWindow | null = null;
 let currentCapture: ScreenCaptureResult | null = null;
@@ -105,18 +107,6 @@ export async function openOverlay(): Promise<void> {
     overlayWindow.setAlwaysOnTop(true, 'screen-saver');
     overlayWindow.setVisibleOnAllWorkspaces(true);
 
-    // FR-ACT-6: Escape key closes the overlay.
-    // Call event.preventDefault() on all key events so keystrokes never leak to background apps.
-    overlayWindow.webContents.on('before-input-event', (event, input) => {
-      if (input.key === 'Escape' && input.type === 'keyDown') {
-        event.preventDefault();
-        closeOverlay();
-        return;
-      }
-      // Prevent unhandled keys from propagating
-      event.preventDefault();
-    });
-
     overlayWindow.on('closed', () => {
       overlayWindow = null;
       currentCapture = null;
@@ -191,4 +181,12 @@ export function setupOverlayIpc(): void {
   ipcMain.on('close-overlay', () => {
     closeOverlay();
   });
+
+  // FR-OCR-1: Handle OCR recognition off the UI thread
+  ipcMain.handle(
+    'ocr-recognize',
+    async (_event, payload: OcrRequestPayload) => {
+      return recognizeSelection(payload);
+    },
+  );
 }
