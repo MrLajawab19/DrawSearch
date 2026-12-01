@@ -128,10 +128,11 @@ res) => {
         // This saves a significant amount of data for the majority of users that use LSTM only.
         const langPathDownload = langPath || (lstmOnly ? `https://cdn.jsdelivr.net/npm/@tesseract.js-data/${lang}/4.0.0_best_int` : `https://cdn.jsdelivr.net/npm/@tesseract.js-data/${lang}/4.0.0`);
 
-        // For Node.js, langPath may be a URL or local file path
+        // For Node.js and Electron, langPath may be a URL or local file path
         // The is-url package is used to tell the difference
         // For the browser version, langPath is assumed to be a URL
-        if (env !== 'node' || isURL(langPathDownload) || langPathDownload.startsWith('moz-extension://') || langPathDownload.startsWith('chrome-extension://') || langPathDownload.startsWith('file://')) { /** When langPathDownload is an URL */
+        const isRemoteUrl = isURL(langPathDownload) || langPathDownload.startsWith('http://') || langPathDownload.startsWith('https://');
+        if ((env !== 'node' && env !== 'electron') || isRemoteUrl || langPathDownload.startsWith('moz-extension://') || langPathDownload.startsWith('chrome-extension://')) { /** When langPathDownload is an URL */
           path = langPathDownload.replace(/\/$/, '');
         }
 

@@ -519,12 +519,21 @@ async function executeOcrForSelection(): Promise<void> {
     if (sessionId !== activeOcrSessionId) {
       return;
     }
-    console.error('[DrawSearch] OCR failed:', error);
-    if (ocrStatusText) {
-      ocrStatusText.textContent = 'OCR error';
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    console.error('[DrawSearch] OCR failed:', errorMsg);
+
+    if (errorMsg.includes('OCR engine failed to start')) {
+      if (ocrStatusText) {
+        ocrStatusText.textContent = 'OCR engine failed to start';
+      }
+      extractedTextArea.placeholder = 'OCR engine failed to start';
+    } else {
+      if (ocrStatusText) {
+        ocrStatusText.textContent = 'OCR error';
+      }
+      extractedTextArea.placeholder = 'Failed to recognize text';
     }
     extractedTextArea.disabled = false;
-    extractedTextArea.placeholder = 'Failed to recognize text';
   }
 }
 
