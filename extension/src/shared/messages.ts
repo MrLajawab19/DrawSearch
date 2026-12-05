@@ -2,9 +2,21 @@
  * Shared message contracts and URL restriction checks for the Chrome extension.
  */
 
+import type { OcrWord } from './layout';
+
 export type ExtensionMessage =
   | { type: 'DRAWSEARCH_TOGGLE_OFF' }
-  | { type: 'DRAWSEARCH_OPEN_CAPTURE'; dataUrl: string };
+  | { type: 'DRAWSEARCH_OPEN_CAPTURE'; dataUrl: string }
+  | {
+      target: 'background';
+      type: 'DRAWSEARCH_OCR_REQUEST';
+      cropDataUrl: string;
+    }
+  | {
+      target: 'offscreen';
+      type: 'DRAWSEARCH_OFFSCREEN_OCR';
+      cropDataUrl: string;
+    };
 
 export interface ToggleOffResponse {
   wasOpen: boolean;
@@ -13,6 +25,18 @@ export interface ToggleOffResponse {
 export interface OpenCaptureResponse {
   ok: boolean;
 }
+
+export type OcrMessageResponse =
+  | {
+      ok: true;
+      words: OcrWord[];
+      durationMs: number;
+    }
+  | {
+      ok: false;
+      error: string;
+      initFailed?: boolean;
+    };
 
 /**
  * Returns a human-readable explanation if the tab URL is blocked by Chrome

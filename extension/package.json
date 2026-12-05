@@ -8,7 +8,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src",
-    "build": "vite build && vite build --config vite.content.config.ts"
+    "build": "vite build && vite build --config vite.content.config.ts",
+    "check:ocr-assets": "node scripts/check-ocr-assets.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",
@@ -16,5 +17,8 @@
     "typescript": "^6.0.3",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "tesseract.js": "^5.1.1"
   }
 }

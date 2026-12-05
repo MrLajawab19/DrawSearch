@@ -114,55 +114,167 @@ kbd {
   font-family: inherit;
 }
 
-/* Phase E1: Temporary selection preview panel */
-#test-preview-panel {
+/* Phase E2: OCR Result Panel (FR-CPY-1, FR-OCR-1..4) */
+#result-panel {
   position: absolute;
-  bottom: 24px;
-  right: 24px;
+  width: 360px;
   background: rgba(15, 23, 42, 0.94);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 12px;
-  padding: 12px;
+  padding: 12px 14px;
   color: #f8fafc;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 320px;
+  gap: 10px;
   z-index: 10;
   pointer-events: auto;
   cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
-#test-preview-panel.hidden {
+#result-panel.hidden {
   display: none;
 }
 
-.preview-header {
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: #38bdf8;
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-#preview-canvas {
-  max-width: 280px;
-  max-height: 180px;
-  object-fit: contain;
-  background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 12px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+#crop-preview-canvas {
+  width: 40px;
+  height: 40px;
   border-radius: 6px;
+  background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 10px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  object-fit: contain;
+  flex-shrink: 0;
   display: block;
 }
 
-.preview-meta {
-  font-size: 11px;
-  color: #cbd5e1;
+.status-group {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  line-height: 1.4;
+  min-width: 0;
+}
+
+.status-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timing-text {
+  font-size: 11px;
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #0284c7;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.copy-button:hover:not(:disabled) {
+  background: #0369a1;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
+.copy-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: #334155;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.copy-button.copied {
+  background: #16a34a;
+  color: #ffffff;
+  border-color: #22c55e;
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.4);
+}
+
+.panel-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.ocr-textarea {
+  width: 100%;
+  min-height: 100px;
+  max-height: 220px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #f1f5f9;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.ocr-textarea:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+}
+
+.ocr-textarea::placeholder {
+  color: #64748b;
+  font-style: italic;
+}
+
+.panel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.footer-hint {
+  font-size: 11px;
+  color: #94a3b8;
 }

@@ -1,11 +1,47 @@
 import {
   getUnsupportedCaptureReason,
   type ExtensionMessage,
+  type OcrMessageResponse,
   type OpenCaptureResponse,
   type ToggleOffResponse,
 } from '../shared/messages';
 
+const OFFSCREEN_DOCUMENT_PATH = 'offscreen.html';
+
 let noticeWindowId: number | null = null;
+let creatingOffscreen: Promise<void> | null = null;
+
+/**
+ * FR-OCR-1: Lazily creates the offscreen document on the first OCR request and reuses it.
+ */
+async function ensureOffscreenDocument(): Promise<void> {
+  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
+  const existingContexts = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+    documentUrls: [offscreenUrl],
+  });
+
+  if (existingContexts.length > 0) {
+    return;
+  }
+
+  if (creatingOffscreen) {
+    await creatingOffscreen;
+    return;
+  }
+
+  creatingOffscreen = chrome.offscreen.createDocument({
+    url: OFFSCREEN_DOCUMENT_PATH,
+    reasons: [chrome.offscreen.Reason.WORKERS],
+    justification: 'Run local Tesseract.js OCR worker off the page UI thread',
+  });
+
+  try {
+    await creatingOffscreen;
+  } finally {
+    creatingOffscreen = null;
+  }
+}
 
 /**
  * Displays a clear error badge and opens a lightweight notice window when capture
@@ -180,3 +216,44 @@ chrome.windows.onRemoved.addListener((windowId) => {
     noticeWindowId = null;
   }
 });
+
+// FR-OCR-1, NFR-PR-1: Relay in-memory OCR crop from content script to offscreen document
+chrome.runtime.onMessage.addListener(
+  (
+    message: ExtensionMessage,
+    _sender,
+    sendResponse: (response: OcrMessageResponse) => void,
+  ) => {
+    if (!('target' in message) || message.target !== 'background') {
+      return false;
+    }
+
+    if (message.type === 'DRAWSEARCH_OCR_REQUEST') {
+      (async () => {
+        try {
+          await ensureOffscreenDocument();
+          const ocrResponse = await chrome.runtime.sendMessage<
+            ExtensionMessage,
+            OcrMessageResponse
+          >({
+            target: 'offscreen',
+            type: 'DRAWSEARCH_OFFSCREEN_OCR',
+            cropDataUrl: message.cropDataUrl,
+          });
+          sendResponse(ocrResponse);
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          console.error('[DrawSearch Extension] OCR relay failed:', errorMsg);
+          sendResponse({
+            ok: false,
+            initFailed: true,
+            error: errorMsg,
+          });
+        }
+      })();
+      return true;
+    }
+
+    return false;
+  },
+);
