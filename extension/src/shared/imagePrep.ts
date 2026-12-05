@@ -471,77 +471,7 @@ export function selectHighestLocalContrastChannel(
   };
 }
 
-/**
- * Adaptive-threshold binarization using an O(W*H) 2D integral image over a
- * small local window of size (2*windowRadius + 1)^2. Pixels darker than
- * `localMean - contrastBias` become black ink (0); others become white (255).
- */
-export function adaptiveThresholdBinarize(
-  image: RgbaImage,
-  windowRadius = 7,
-  contrastBias = 10,
-): RgbaImage {
-  const { width, height, data } = image;
-  if (width <= 0 || height <= 0) {
-    return { data: new Uint8ClampedArray(data), width, height };
-  }
-
-  const total = width * height;
-  const lum = new Uint8Array(total);
-  const stride = width + 1;
-  const integral = new Float64Array(stride * (height + 1));
-
-  for (let y = 0; y < height; y++) {
-    let rowRunning = 0;
-    const rowOff = y * width;
-    const intRow = (y + 1) * stride;
-    const prevIntRow = y * stride;
-    for (let x = 0; x < width; x++) {
-      const idx = (rowOff + x) * 4;
-      const l = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
-      lum[rowOff + x] = l;
-      rowRunning += l;
-      integral[intRow + x + 1] = integral[prevIntRow + x + 1] + rowRunning;
-    }
-  }
-
-  const r = Math.max(1, Math.floor(windowRadius));
-  const out = new Uint8ClampedArray(data.length);
-
-  for (let y = 0; y < height; y++) {
-    const y0 = Math.max(0, y - r);
-    const y1 = Math.min(height - 1, y + r);
-    const topOff = y0 * stride;
-    const botOff = (y1 + 1) * stride;
-
-    for (let x = 0; x < width; x++) {
-      const x0 = Math.max(0, x - r);
-      const x1 = Math.min(width - 1, x + r);
-      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
-      const sum =
-        integral[botOff + x1 + 1] -
-        integral[topOff + x1 + 1] -
-        integral[botOff + x0] +
-        integral[topOff + x0];
-      const localMean = sum / area;
-      const val = lum[y * width + x] < localMean - contrastBias ? 0 : 255;
-
-      const idx = (y * width + x) * 4;
-      out[idx] = val;
-      out[idx + 1] = val;
-      out[idx + 2] = val;
-      out[idx + 3] = data[idx + 3];
-    }
-  }
-
-  return { data: out, width, height };
-}
-
-export type OcrCandidateId =
-  | 'gray'
-  | 'gray-inverted'
-  | 'best-channel'
-  | 'adaptive-thresh';
+export type OcrCandidateId = 'gray' | 'gray-inverted' | 'best-channel';
 
 export interface OcrCandidate {
   id: OcrCandidateId;
@@ -588,11 +518,10 @@ function finalizePreparedGray(
 }
 
 /**
- * Builds up to 4 complementary preprocessed OCR candidates:
+ * Builds up to 3 preprocessed OCR candidates:
  * 1. Standard grayscale pipeline (PSM 3)
  * 2. Inverted-polarity grayscale (PSM 11 sparse text)
  * 3. Highest-local-contrast RGB channel (PSM 11 sparse text)
- * 4. Integral-image adaptive threshold binarization (PSM 11 sparse text)
  */
 export function buildOcrCandidates(image: RgbaImage): OcrCandidate[] {
   const base = prepareForOcr(image);
@@ -619,111 +548,63 @@ export function buildOcrCandidates(image: RgbaImage): OcrCandidate[] {
     ...chPrep,
   };
 
-  const adaptiveSource = prepareForOcr(image);
-  const radius = Math.max(7, Math.round(7 * adaptiveSource.scale));
-  const adaptiveBin = adaptiveThresholdBinarize(adaptiveSource.image, radius, 10);
-  const c4: OcrCandidate = {
-    id: 'adaptive-thresh',
-    psm: 11,
-    image: adaptiveBin,
-    steps: [...adaptiveSource.steps, `adaptive-thresh-r${radius}`],
-    estimatedTextHeight: adaptiveSource.estimatedTextHeight,
-    scale: adaptiveSource.scale,
-    isDark: adaptiveSource.isDark,
-  };
-
-  return [c1, c2, c3, c4];
-}
-
-export interface WordBboxLike {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
+  return [c1, c2, c3];
 }
 
 /**
- * Computes the fraction of sharp luminance edge pixels in the raw crop that
- * fall outside all recognized word bounding boxes (scaled back from candidate coords).
+ * Triggers extra OCR candidates only when pass 1 is clearly weak:
+ * fewer than 2 good words OR mean confidence below 50.
  */
-export function computeOutsideWordBoxEdgeRatio(
-  image: RgbaImage,
-  boxes: WordBboxLike[],
-  coordScale = 1,
-  edgeThreshold = 48,
-): number {
-  const { width, height, data } = image;
-  if (width < 2 || height < 2) {
-    return 0;
-  }
-
-  const safeScale = coordScale > 0 ? coordScale : 1;
-  const scaledBoxes = boxes.map((b) => ({
-    x0: b.x0 / safeScale - 2,
-    y0: b.y0 / safeScale - 2,
-    x1: b.x1 / safeScale + 2,
-    y1: b.y1 / safeScale + 2,
-  }));
-
-  const step = width * height > 400_000 ? 2 : 1;
-  let totalEdges = 0;
-  let outsideEdges = 0;
-
-  for (let y = 0; y < height - 1; y += step) {
-    for (let x = 0; x < width - 1; x += step) {
-      const idx = (y * width + x) * 4;
-      const right = idx + 4;
-      const down = idx + width * 4;
-      const lum = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
-      const lumR = getLuminance(data[right], data[right + 1], data[right + 2]);
-      const lumD = getLuminance(data[down], data[down + 1], data[down + 2]);
-      if (Math.abs(lum - lumR) + Math.abs(lum - lumD) < edgeThreshold) {
-        continue;
-      }
-
-      totalEdges += 1;
-      let covered = false;
-      for (let k = 0; k < scaledBoxes.length; k++) {
-        const box = scaledBoxes[k];
-        if (x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1) {
-          covered = true;
-          break;
-        }
-      }
-      if (!covered) {
-        outsideEdges += 1;
-      }
-    }
-  }
-
-  return totalEdges > 0 ? Number((outsideEdges / totalEdges).toFixed(3)) : 0;
+export function shouldRunExtraOcrPasses(
+  pass1Score: Pick<OcrScoreResult, 'goodWordCount' | 'meanConfidence'>,
+): boolean {
+  return pass1Score.goodWordCount < 2 || pass1Score.meanConfidence < 50;
 }
 
-export interface ExtraOcrTriggerInput {
-  width: number;
-  height: number;
-  wordCount: number;
-  meanConfidence: number;
-  outsideEdgeRatio: number;
+export interface CandidateAcceptanceInput {
+  totalWordCount: number;
+  scoreResult: OcrScoreResult;
 }
 
 /**
- * Triggers additional OCR candidates when pass 1 looks incomplete:
- * - mean confidence below 70, OR
- * - fewer than 6 words in a region larger than 150 x 60 px, OR
- * - more than 30% of edge pixels fall outside recognized word bounding boxes.
+ * Strict acceptance gate for replacing the pass-1 OCR result with an extra candidate.
+ * All four conditions must hold:
+ * 1. goodWordCount >= pass1 goodWordCount
+ * 2. garbage ratio <= pass1 garbage ratio and strictly below 25%
+ * 3. totalWordCount <= 2 * pass1 totalWordCount + 3
+ * 4. candidate score beats pass1 score by at least `scoreMargin`
  */
-export function shouldRunExtraOcrPasses(input: ExtraOcrTriggerInput): boolean {
-  if (input.meanConfidence < 70) {
-    return true;
+export function shouldAcceptExtraCandidate(
+  pass1: CandidateAcceptanceInput,
+  candidate: CandidateAcceptanceInput,
+  scoreMargin = 5,
+): boolean {
+  if (candidate.scoreResult.goodWordCount < pass1.scoreResult.goodWordCount) {
+    return false;
   }
-  if (input.wordCount < 6 && input.width > 150 && input.height > 60) {
-    return true;
+
+  const pass1Ratio =
+    pass1.totalWordCount > 0
+      ? pass1.scoreResult.garbageCount / pass1.totalWordCount
+      : 0;
+  const candRatio =
+    candidate.totalWordCount > 0
+      ? candidate.scoreResult.garbageCount / candidate.totalWordCount
+      : 1;
+
+  if (candRatio > pass1Ratio || candRatio >= 0.25) {
+    return false;
   }
-  if (input.outsideEdgeRatio > 0.3) {
-    return true;
+
+  if (candidate.totalWordCount > 2 * pass1.totalWordCount + 3) {
+    return false;
   }
-  return false;
+
+  if (candidate.scoreResult.score <= pass1.scoreResult.score + scoreMargin) {
+    return false;
+  }
+
+  return true;
 }
 
 export interface OcrScoredWord {

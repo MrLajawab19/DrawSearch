@@ -5,9 +5,9 @@ import { createWorker, PSM } from 'tesseract.js';
 import {
   buildOcrCandidates,
   computeMeanWordConfidence,
-  computeOutsideWordBoxEdgeRatio,
   prepareForOcr,
   scoreOcrResult,
+  shouldAcceptExtraCandidate,
   shouldRunExtraOcrPasses,
 } from '../src/shared/imagePrep.ts';
 
@@ -115,24 +115,15 @@ async function runNewPipeline(worker, state, rgba) {
     cand1.psm,
   );
   const score1 = scoreOcrResult(res1.words);
-  const outsideRatio = computeOutsideWordBoxEdgeRatio(
-    rgba,
-    res1.words.map((w) => w.bbox),
-    cand1.scale,
-  );
+  const pass1Gate = {
+    totalWordCount: res1.words.length,
+    scoreResult: score1,
+  };
 
   let best = { cand: cand1, res: res1, score: score1 };
   let passesUsed = 1;
 
-  const needExtra = shouldRunExtraOcrPasses({
-    width: rgba.width,
-    height: rgba.height,
-    wordCount: res1.words.length,
-    meanConfidence: score1.meanConfidence,
-    outsideEdgeRatio: outsideRatio,
-  });
-
-  if (needExtra) {
+  if (shouldRunExtraOcrPasses(score1)) {
     for (let i = 1; i < candidates.length; i++) {
       if (performance.now() - startMs >= TIME_BUDGET_MS) {
         break;
@@ -146,7 +137,13 @@ async function runNewPipeline(worker, state, rgba) {
       );
       passesUsed += 1;
       const sc = scoreOcrResult(res.words);
-      if (sc.score > best.score.score) {
+      if (
+        shouldAcceptExtraCandidate(pass1Gate, {
+          totalWordCount: res.words.length,
+          scoreResult: sc,
+        }) &&
+        sc.score > best.score.score
+      ) {
         best = { cand, res, score: sc };
       }
     }
@@ -210,9 +207,13 @@ async function main() {
       gzip: false,
       cacheMethod: 'none',
     });
+    const initParams = {
+      tessedit_pageseg_mode: PSM.AUTO,
+    };
     if (dpi && dpi !== 'none') {
-      await worker.setParameters({ user_defined_dpi: String(dpi) });
+      initParams.user_defined_dpi = String(dpi);
     }
+    await worker.setParameters(initParams);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.log(
@@ -285,35 +286,72 @@ async function main() {
   }
 
   const avg = (getter) => rows.reduce((s, r) => s + getter(r), 0) / rows.length;
+  const median = (getter) => {
+    const sorted = rows.map(getter).sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 0
+      ? (sorted[mid - 1] + sorted[mid]) / 2
+      : sorted[mid];
+  };
 
-  console.log('\nOCR Pipeline Evaluation (Raw vs. Prev Prepared vs. New Multi-Candidate)');
+  console.log('\nOCR Pipeline Evaluation (Prev Single-Pass vs. New Multi-Candidate)');
   console.log(
-    'Sample'.padEnd(24) +
-      'Raw CER/W/ms'.padEnd(20) +
-      'Prev CER/W/ms'.padEnd(20) +
-      'New CER/W/ms'.padEnd(20) +
+    'Sample'.padEnd(22) +
+      'Prev CER/W/ms'.padEnd(22) +
+      'New CER/W/ms'.padEnd(22) +
+      'Diff(pp)'.padEnd(11) +
       'Picked',
   );
-  console.log('-'.repeat(104));
+  console.log('-'.repeat(98));
   for (const r of rows) {
-    const rawCol = `${formatPct(r.rawCer)}/${r.rawWords}w/${r.rawMs}ms`;
     const prevCol = `${formatPct(r.prevCer)}/${r.prevWords}w/${r.prevMs}ms`;
     const nextCol = `${formatPct(r.nextCer)}/${r.nextWords}w/${r.nextMs}ms`;
+    const diffPp = (r.nextCer - r.prevCer) * 100;
+    const diffStr = `${diffPp >= 0 ? '+' : ''}${diffPp.toFixed(2)}pp`;
     console.log(
-      r.sample.padEnd(24) +
-        rawCol.padEnd(20) +
-        prevCol.padEnd(20) +
-        nextCol.padEnd(20) +
+      r.sample.padEnd(22) +
+        prevCol.padEnd(22) +
+        nextCol.padEnd(22) +
+        diffStr.padEnd(11) +
         r.picked,
     );
   }
-  console.log('-'.repeat(104));
+  console.log('-'.repeat(98));
+
+  const prevAvgCer = avg((r) => r.prevCer);
+  const newAvgCer = avg((r) => r.nextCer);
+  const prevMedCer = median((r) => r.prevCer);
+  const newMedCer = median((r) => r.nextCer);
+  const prevAvgMs = Math.round(avg((r) => r.prevMs));
+  const newAvgMs = Math.round(avg((r) => r.nextMs));
+  const worseByMoreThan1Pp = rows.filter(
+    (r) => (r.nextCer - r.prevCer) * 100 > 1,
+  ).length;
+  const maxWorsePp = Math.max(...rows.map((r) => (r.nextCer - r.prevCer) * 100));
+
   console.log(
-    'AVERAGE'.padEnd(24) +
-      `${formatPct(avg((r) => r.rawCer))}/${avg((r) => r.rawWords).toFixed(1)}w/${Math.round(avg((r) => r.rawMs))}ms`.padEnd(20) +
-      `${formatPct(avg((r) => r.prevCer))}/${avg((r) => r.prevWords).toFixed(1)}w/${Math.round(avg((r) => r.prevMs))}ms`.padEnd(20) +
-      `${formatPct(avg((r) => r.nextCer))}/${avg((r) => r.nextWords).toFixed(1)}w/${Math.round(avg((r) => r.nextMs))}ms`,
+    'AVERAGE'.padEnd(22) +
+      `${formatPct(prevAvgCer)}/${avg((r) => r.prevWords).toFixed(1)}w/${prevAvgMs}ms`.padEnd(22) +
+      `${formatPct(newAvgCer)}/${avg((r) => r.nextWords).toFixed(1)}w/${newAvgMs}ms`.padEnd(22) +
+      `${(newAvgCer - prevAvgCer) * 100 >= 0 ? '+' : ''}${((newAvgCer - prevAvgCer) * 100).toFixed(2)}pp`,
   );
+  console.log(
+    'MEDIAN CER'.padEnd(22) +
+      formatPct(prevMedCer).padEnd(22) +
+      formatPct(newMedCer).padEnd(22),
+  );
+  console.log('-'.repeat(98));
+
+  const ruleAvg = newAvgCer <= prevAvgCer;
+  const ruleSpike = maxWorsePp <= 5;
+  const ruleSpeed = newAvgMs <= 800;
+  const judgePass = ruleAvg && ruleSpike && ruleSpeed;
+
+  console.log(`Samples where New is worse than Prev by > 1 pp: ${worseByMoreThan1Pp} / ${rows.length}`);
+  console.log(`Max regression (New - Prev): ${maxWorsePp >= 0 ? '+' : ''}${maxWorsePp.toFixed(2)} pp (limit <= +5.00 pp) -> ${ruleSpike ? 'OK' : 'FAIL'}`);
+  console.log(`Avg CER check: New ${formatPct(newAvgCer)} <= Prev ${formatPct(prevAvgCer)} -> ${ruleAvg ? 'OK' : 'FAIL'}`);
+  console.log(`Avg time check: New ${newAvgMs} ms <= 800 ms -> ${ruleSpeed ? 'OK' : 'FAIL'}`);
+  console.log(`SHIPPING JUDGE: ${judgePass ? 'PASS (multi-pass safe to enable)' : 'FAIL (keep ENABLE_EXTRA_OCR_PASSES = false)'}`);
   console.log('');
 }
 

@@ -78,6 +78,9 @@ export const MIN_ADJUST_RECT_SIZE_PX = 24;
 /** Throttle interval for live thumbnail canvas redraws while dragging (ms). */
 export const LIVE_THUMBNAIL_THROTTLE_MS = 60;
 
+/** Feature gate for optional multi-pass OCR fallback (set to false by eval:ocr judge). */
+export const ENABLE_EXTRA_OCR_PASSES = false;
+
 /** Delay before re-running OCR after releasing a handle/move in Text mode (ms). */
 export const OCR_READJUST_DEBOUNCE_MS = 400;
 

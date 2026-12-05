@@ -53,6 +53,7 @@ async function attemptCreateWorker(): Promise<Worker> {
   rejectInit = null;
 
   await worker.setParameters({
+    tessedit_pageseg_mode: PSM.AUTO,
     user_defined_dpi: DEFAULT_USER_DEFINED_DPI,
   });
 

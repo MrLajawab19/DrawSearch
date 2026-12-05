@@ -59,6 +59,7 @@ import {
   CLASSIFIER_RECOMMENDED_BG,
   CLASSIFIER_RECOMMENDED_BORDER,
   CLASSIFIER_RECOMMENDED_GLOW,
+  ENABLE_EXTRA_OCR_PASSES,
   HANDLE_HIT_SIZE_PX,
   HANDLE_VISUAL_SIZE_PX,
   LIVE_BBOX_DASH_PATTERN,
@@ -122,10 +123,10 @@ import {
 } from '../shared/wordSelection';
 import {
   buildOcrCandidates,
-  computeOutsideWordBoxEdgeRatio,
   filterReliableOcrWords,
   isLowConfidenceOcrResult,
   scoreOcrResult,
+  shouldAcceptExtraCandidate,
   shouldRunExtraOcrPasses,
   type OcrCandidate,
   type OcrScoreResult,
@@ -144,7 +145,7 @@ interface SelectionState {
 
 const HOST_ID = 'drawsearch-overlay-host';
 const REGISTERED_FLAG = '__drawsearchExtensionLoaded';
-const OCR_MAX_PASSES = 4;
+const OCR_MAX_PASSES = 3;
 const OCR_TIME_BUDGET_MS = 4000;
 
 class DrawSearchOverlay {
@@ -1979,6 +1980,7 @@ class DrawSearchOverlay {
       let bestCandidate: OcrCandidate | null = null;
       let bestResponse: Extract<OcrMessageResponse, { ok: true }> | null = null;
       let bestScore: OcrScoreResult | null = null;
+      let pass1Gate: { totalWordCount: number; scoreResult: OcrScoreResult } | null = null;
       let lastFailure: OcrMessageResponse | null = null;
 
       const pass1Cand = candidates[0];
@@ -1994,11 +1996,6 @@ class DrawSearchOverlay {
       let needExtra = false;
       if (resp1 && resp1.ok) {
         const s1 = scoreOcrResult(resp1.words);
-        const outsideEdgeRatio = computeOutsideWordBoxEdgeRatio(
-          rawCrop,
-          resp1.words.map((w) => w.bbox),
-          pass1Cand.scale,
-        );
         console.debug('[DrawSearch][ocr] pass 1:', {
           id: pass1Cand.id,
           psm: pass1Cand.psm,
@@ -2009,23 +2006,17 @@ class DrawSearchOverlay {
           garbage: s1.garbageCount,
           meanConf: s1.meanConfidence,
           score: s1.score,
-          outsideEdgeRatio,
           durationMs: resp1.durationMs,
         });
 
         bestCandidate = pass1Cand;
         bestResponse = resp1;
         bestScore = s1;
-        needExtra = shouldRunExtraOcrPasses({
-          width: rawCrop.width,
-          height: rawCrop.height,
-          wordCount: resp1.words.length,
-          meanConfidence: s1.meanConfidence,
-          outsideEdgeRatio,
-        });
+        pass1Gate = { totalWordCount: resp1.words.length, scoreResult: s1 };
+        needExtra = ENABLE_EXTRA_OCR_PASSES && shouldRunExtraOcrPasses(s1);
       } else {
         lastFailure = resp1 ?? null;
-        needExtra = !resp1?.initFailed;
+        needExtra = ENABLE_EXTRA_OCR_PASSES && !resp1?.initFailed;
       }
 
       if (needExtra) {
@@ -2056,6 +2047,12 @@ class DrawSearchOverlay {
           }
 
           const sc = scoreOcrResult(resp.words);
+          const accepted =
+            !pass1Gate ||
+            shouldAcceptExtraCandidate(pass1Gate, {
+              totalWordCount: resp.words.length,
+              scoreResult: sc,
+            });
           console.debug(`[DrawSearch][ocr] pass ${i + 1}:`, {
             id: cand.id,
             psm: cand.psm,
@@ -2066,10 +2063,11 @@ class DrawSearchOverlay {
             garbage: sc.garbageCount,
             meanConf: sc.meanConfidence,
             score: sc.score,
+            accepted,
             durationMs: resp.durationMs,
           });
 
-          if (!bestResponse || !bestScore || sc.score > bestScore.score) {
+          if (accepted && (!bestResponse || !bestScore || sc.score > bestScore.score)) {
             bestCandidate = cand;
             bestResponse = resp;
             bestScore = sc;

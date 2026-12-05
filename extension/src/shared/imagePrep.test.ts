@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  adaptiveThresholdBinarize,
   buildOcrCandidates,
   chooseUpscale,
   computeMeanWordConfidence,
-  computeOutsideWordBoxEdgeRatio,
   estimateTextHeight,
   filterReliableOcrWords,
   getFallbackOcrOptions,
@@ -15,6 +13,7 @@ import {
   prepareForOcr,
   scoreOcrResult,
   selectHighestLocalContrastChannel,
+  shouldAcceptExtraCandidate,
   shouldRunExtraOcrPasses,
   stretchContrast,
   toGrayscale,
@@ -169,28 +168,7 @@ describe('imagePrep: channel selection, adaptive threshold, and candidates', () 
     expect(picked.image.data[strokeIdx]).toBe(240);
   });
 
-  it('binarizes uneven-illumination dark strokes to crisp black-on-white via integral image', () => {
-    const img = makeSolidImage(48, 32, 220, 220, 220);
-    for (let y = 0; y < 32; y++) {
-      for (let x = 0; x < 48; x++) {
-        const bg = Math.round(130 + (x / 47) * 110);
-        const idx = (y * 48 + x) * 4;
-        img.data[idx] = bg;
-        img.data[idx + 1] = bg;
-        img.data[idx + 2] = bg;
-      }
-    }
-    drawRect(img, 8, 10, 4, 12, 40, 40, 40);
-    drawRect(img, 36, 10, 4, 12, 95, 95, 95);
-
-    const bin = adaptiveThresholdBinarize(img, 6, 10);
-    expect(bin.data[0]).toBe(255);
-    expect(bin.data[(31 * 48 + 47) * 4]).toBe(255);
-    expect(bin.data[(15 * 48 + 9) * 4]).toBe(0);
-    expect(bin.data[(15 * 48 + 37) * 4]).toBe(0);
-  });
-
-  it('builds 4 distinct OCR candidates (PSM 3 primary + 3 PSM 11 variants)', () => {
+  it('builds 3 distinct OCR candidates without adaptive-thresh (PSM 3 primary + 2 PSM 11 variants)', () => {
     const sample = makeSolidImage(80, 40, 20, 40, 180);
     drawRect(sample, 10, 12, 20, 12, 230, 30, 30);
     const candidates = buildOcrCandidates(sample);
@@ -198,44 +176,50 @@ describe('imagePrep: channel selection, adaptive threshold, and candidates', () 
       'gray',
       'gray-inverted',
       'best-channel',
-      'adaptive-thresh',
     ]);
     expect(candidates[0].psm).toBe(3);
     expect(candidates.slice(1).every((c) => c.psm === 11)).toBe(true);
   });
 });
 
-describe('imagePrep: edge coverage trigger & OCR candidate scoring', () => {
-  it('computes edges outside recognized word boxes and triggers extra passes when > 30% uncovered', () => {
-    const img = makeSolidImage(200, 80, 240, 240, 240);
-    drawRect(img, 10, 20, 30, 20, 10, 10, 10);
-    drawRect(img, 80, 20, 40, 20, 10, 10, 10);
-    drawRect(img, 140, 20, 40, 20, 10, 10, 10);
+describe('imagePrep: extra-pass trigger, candidate acceptance gate & OCR scoring', () => {
+  it('triggers extra passes only when pass 1 has < 2 good words OR mean confidence < 50', () => {
+    expect(shouldRunExtraOcrPasses({ goodWordCount: 1, meanConfidence: 88 })).toBe(true);
+    expect(shouldRunExtraOcrPasses({ goodWordCount: 3, meanConfidence: 48 })).toBe(true);
+    expect(shouldRunExtraOcrPasses({ goodWordCount: 2, meanConfidence: 65 })).toBe(false);
+    expect(shouldRunExtraOcrPasses({ goodWordCount: 6, meanConfidence: 50 })).toBe(false);
+  });
 
-    const outsidePartiallyCovered = computeOutsideWordBoxEdgeRatio(img, [
-      { x0: 8, y0: 18, x1: 42, y1: 42 },
-    ]);
-    expect(outsidePartiallyCovered).toBeGreaterThan(0.5);
+  it('enforces all candidate acceptance constraints against noise explosions', () => {
+    const p1Words = [
+      { text: 'RAG', confidence: 82 },
+      { text: 'TEXT', confidence: 78 },
+    ];
+    const p1 = { totalWordCount: p1Words.length, scoreResult: scoreOcrResult(p1Words) };
 
+    const noisyWords = Array.from({ length: 12 }, (_, idx) => ({
+      text: idx % 2 === 0 ? 'word' + idx : '~|',
+      confidence: 80,
+    }));
     expect(
-      shouldRunExtraOcrPasses({
-        width: 200,
-        height: 80,
-        wordCount: 3,
-        meanConfidence: 88,
-        outsideEdgeRatio: outsidePartiallyCovered,
-      }),
-    ).toBe(true);
-
-    expect(
-      shouldRunExtraOcrPasses({
-        width: 200,
-        height: 80,
-        wordCount: 7,
-        meanConfidence: 85,
-        outsideEdgeRatio: 0.1,
+      shouldAcceptExtraCandidate(p1, {
+        totalWordCount: noisyWords.length,
+        scoreResult: scoreOcrResult(noisyWords),
       }),
     ).toBe(false);
+
+    const cleanWords = [
+      { text: 'WHY', confidence: 85 },
+      { text: 'RAG', confidence: 88 },
+      { text: 'TEXT', confidence: 84 },
+      { text: 'WORKS', confidence: 86 },
+    ];
+    expect(
+      shouldAcceptExtraCandidate(p1, {
+        totalWordCount: cleanWords.length,
+        scoreResult: scoreOcrResult(cleanWords),
+      }),
+    ).toBe(true);
   });
 
   it('detects garbage tokens and prefers candidates with more good words over high-confidence 1-word partial reads', () => {
