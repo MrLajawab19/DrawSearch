@@ -1,7 +1,10 @@
 import {
+  ATTACH_FAILURE_COOLDOWN_MS,
   createTabAttachState,
   handleAttemptSettled,
+  isWithinAttachWindow,
   shouldTriggerOnTabUpdate,
+  type TabAttachState,
 } from '../shared/attachPlanner';
 import { attachImageToPage, type AttachImageResult } from '../shared/attachScript';
 import {
@@ -249,16 +252,19 @@ chrome.windows.onRemoved.addListener((windowId) => {
   }
 });
 
-const attachedTabIds = new Set<number>();
+const tabAttachStates = new Map<number, TabAttachState>();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  attachedTabIds.delete(tabId);
+  const existing = tabAttachStates.get(tabId);
+  if (existing) {
+    existing.closed = true;
+    tabAttachStates.delete(tabId);
+  }
 });
 
 /**
- * Monitors a newly created active tab for up to 20s, injecting immediately once a
- * destination origin URL commits (using injectImmediately: true) and retrying on
- * later redirects / SPA renders until `{ ok: true }` or timeout.
+ * Monitors a newly created active tab for up to 20s, serializing injections
+ * via { idle, injecting, done, failed } with >= 300ms cooldown after failures.
  */
 function monitorAndAutoAttachTab(
   tabId: number,
@@ -271,17 +277,28 @@ function monitorAndAutoAttachTab(
 ): void {
   const elapsed = () => Date.now() - t0;
   const runId = `${tabId}-${Date.now()}`;
+  const existing = tabAttachStates.get(tabId);
+  if (existing && (existing.status === 'injecting' || existing.status === 'done')) {
+    console.log(
+      `[DrawSearch][attach] blocked duplicate: existing tab monitor is "${existing.status}" (tabId=${tabId})`,
+    );
+    return;
+  }
+
   const state = createTabAttachState(
     tabId,
     runId,
     Date.now(),
     TAB_ATTACH_WINDOW_MS,
   );
+  tabAttachStates.set(tabId, state);
+
   const sentDataUrlForDocs = new Set<string>();
   let currentWindowId = windowId;
   let cleanedUp = false;
   let sawFirstUpdate = false;
   let lastSeenUrl: string | undefined;
+  let cooldownTimerId: ReturnType<typeof setTimeout> | null = null;
 
   const printSummaryOnce = (ok: boolean, finalResult?: AttachImageResult) => {
     timings.ok = ok;
@@ -309,6 +326,52 @@ function monitorAndAutoAttachTab(
     chrome.tabs.onUpdated.removeListener(onUpdated);
     chrome.tabs.onRemoved.removeListener(onRemoved);
     clearTimeout(timerId);
+    if (cooldownTimerId !== null) {
+      clearTimeout(cooldownTimerId);
+      cooldownTimerId = null;
+    }
+  };
+
+  const scheduleCooldownAttempt = (delayMs: number, reason: string) => {
+    if (cooldownTimerId !== null || cleanedUp || state.status === 'done') {
+      return;
+    }
+    console.log(
+      `[DrawSearch][attach] tab=${tabId} scheduling retry after ${delayMs}ms cooldown (${reason}) +${elapsed()}ms`,
+    );
+    cooldownTimerId = setTimeout(() => {
+      cooldownTimerId = null;
+      if (cleanedUp || state.closed || state.status !== 'failed') {
+        return;
+      }
+      if (!isWithinAttachWindow(state, Date.now())) {
+        printSummaryOnce(false);
+        cleanup();
+        return;
+      }
+      const retryDecision = shouldTriggerOnTabUpdate(
+        state,
+        'complete',
+        lastSeenUrl,
+        target.originPattern,
+        Date.now(),
+        ATTACH_FAILURE_COOLDOWN_MS,
+      );
+      if (retryDecision.action === 'launch') {
+        console.log(
+          `[DrawSearch][attach] tab=${tabId} state failed -> injecting (attempt=${retryDecision.attempt}, reason=cooldown-${reason})`,
+        );
+        void runAttempt(
+          retryDecision.attempt,
+          `cooldown-${reason}`,
+          lastSeenUrl,
+        );
+      } else {
+        console.log(
+          `[DrawSearch][attach] blocked duplicate: cooldown wakeup decision=${retryDecision.action}`,
+        );
+      }
+    }, delayMs);
   };
 
   const runAttempt = async (
@@ -316,12 +379,9 @@ function monitorAndAutoAttachTab(
     triggerReason: string,
     targetUrl?: string,
   ): Promise<void> => {
-    if (attachedTabIds.has(tabId)) {
-      state.attached = true;
-      state.inFlight = false;
+    if (state.status === 'done') {
       console.log(
-        `[DrawSearch][attach][t] per-tab guard blocked attempt=${attempt} +${elapsed()}ms`,
-        { tabId },
+        `[DrawSearch][attach] blocked duplicate: tab=${tabId} already done (attempt=${attempt})`,
       );
       cleanup();
       return;
@@ -393,16 +453,18 @@ function monitorAndAutoAttachTab(
       ok = false;
     }
 
-    if (ok) {
-      attachedTabIds.add(tabId);
-    }
-
+    const prevStatus = state.status;
     const decision = handleAttemptSettled(
       state,
       ok,
       Date.now(),
       lastSeenUrl,
+      ATTACH_FAILURE_COOLDOWN_MS,
     );
+    console.log(
+      `[DrawSearch][attach] tab=${tabId} state ${prevStatus} -> ${state.status} (ok=${ok}, decision=${decision.action}) +${elapsed()}ms`,
+    );
+
     if (decision.action === 'done') {
       printSummaryOnce(true, finalResult);
       cleanup();
@@ -419,8 +481,8 @@ function monitorAndAutoAttachTab(
       return;
     }
 
-    if (decision.action === 'retry-now') {
-      void runAttempt(decision.attempt, 'queued-update', lastSeenUrl);
+    if (decision.action === 'schedule-retry') {
+      scheduleCooldownAttempt(decision.delayMs, decision.reason);
     }
   };
 
@@ -432,32 +494,46 @@ function monitorAndAutoAttachTab(
       lastSeenUrl = committedUrl;
     }
 
-    if (attachedTabIds.has(tabId)) {
-      state.attached = true;
+    if (state.status === 'done') {
+      console.log(
+        `[DrawSearch][attach] blocked duplicate: tab=${tabId} is done, removing listener`,
+      );
       cleanup();
       return;
     }
 
+    const prevStatus = state.status;
     const decision = shouldTriggerOnTabUpdate(
       state,
       status,
       committedUrl,
       target.originPattern,
       Date.now(),
+      ATTACH_FAILURE_COOLDOWN_MS,
     );
 
     if (decision.action === 'launch') {
+      console.log(
+        `[DrawSearch][attach] tab=${tabId} state ${prevStatus} -> ${state.status} (attempt=${decision.attempt}, trigger=${decision.triggerReason})`,
+      );
       void runAttempt(decision.attempt, decision.triggerReason, committedUrl);
     } else if (decision.action === 'queue') {
       console.log(
-        `[DrawSearch][attach][t] update queued (${decision.triggerReason}) +${elapsed()}ms`,
-        { tabId },
+        `[DrawSearch][attach] blocked duplicate: tab=${tabId} already injecting (${decision.triggerReason}) +${elapsed()}ms`,
       );
+    } else if (decision.action === 'wait-cooldown') {
+      console.log(
+        `[DrawSearch][attach] blocked duplicate: failure cooldown ${decision.remainingMs}ms remaining (${decision.triggerReason}) +${elapsed()}ms`,
+      );
+      scheduleCooldownAttempt(decision.remainingMs + 5, decision.triggerReason);
     } else if (
-      decision.reason === 'already-attached' ||
+      decision.reason.startsWith('blocked duplicate:') ||
       decision.reason === 'tab-closed' ||
       decision.reason === 'window-expired'
     ) {
+      if (decision.reason.startsWith('blocked duplicate:')) {
+        console.log(`[DrawSearch][attach] ${decision.reason} (tabId=${tabId})`);
+      }
       cleanup();
     }
   };
@@ -532,11 +608,11 @@ function monitorAndAutoAttachTab(
       {
         tabId,
         attemptCount: state.attemptCount,
-        attached: state.attached,
+        status: state.status,
       },
     );
-    if (!state.inFlight) {
-      printSummaryOnce(state.attached);
+    if (state.status !== 'injecting') {
+      printSummaryOnce(state.status === 'done');
       cleanup();
     } else {
       chrome.tabs.onUpdated.removeListener(onUpdated);

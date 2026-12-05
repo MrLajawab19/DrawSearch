@@ -27,10 +27,7 @@ export interface AttachTargetConfig {
 }
 
 export const ATTACH_WAIT_TIMEOUT_MS = 4000;
-export const ATTACH_DETECT_TIMEOUT_MS = 1200;
-export const FOCUSED_PASTE_DETECT_TIMEOUT_MS = 900;
-export const FOCUSED_PASTE_POLL_MS = 250;
-export const MAX_FOCUSED_PASTE_RETRIES = 3;
+export const ATTACH_DETECT_TIMEOUT_MS = 2500;
 export const TAB_ATTACH_WINDOW_MS = 20000;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
 
@@ -289,18 +286,22 @@ export interface AttachSuccessToastParams {
   method: string;
   totalMs: number;
   pageReadyMs: number;
+  actions?: number;
 }
 
 export function formatAttachSuccessToast(
   params: AttachSuccessToastParams,
 ): string {
-  return `DrawSearch: attached via ${params.method} in ${Math.round(params.totalMs)} ms (page ready at ${Math.round(params.pageReadyMs)} ms)`;
+  const actionsPart =
+    typeof params.actions === 'number' ? `, actions=${params.actions}` : '';
+  return `DrawSearch: attached via ${params.method} in ${Math.round(params.totalMs)} ms (page ready at ${Math.round(params.pageReadyMs)} ms${actionsPart})`;
 }
 
 export interface AttachFailureToastParams {
   reason: string;
   composerMs: number | null;
   attempts: number;
+  actions?: number;
   hasFocus: boolean;
 }
 
@@ -324,5 +325,7 @@ export function formatAttachFailureToast(
     typeof params.composerMs === 'number'
       ? `${Math.round(params.composerMs)} ms`
       : 'none';
-  return `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${params.attempts}, hasFocus ${params.hasFocus}]`;
+  const actionsPart =
+    typeof params.actions === 'number' ? `, actions=${params.actions}` : '';
+  return `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${params.attempts}${actionsPart}, hasFocus ${params.hasFocus}]`;
 }

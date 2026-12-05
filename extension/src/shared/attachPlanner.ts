@@ -1,18 +1,25 @@
 /**
- * Pure state machine for per-tab early-injection auto-attach retries and single-attach guard.
+ * Pure state machine and decision helpers for serialized, single-attach image automation.
+ * Prevents duplicate pastes/uploads from overlapping tabs.onUpdated events or method retries.
  */
+
+export type TabAttachStatus = 'idle' | 'injecting' | 'done' | 'failed';
+
+export const ATTACH_FAILURE_COOLDOWN_MS = 300;
+export const IN_PAGE_DETECT_TIMEOUT_MS = 2500;
 
 export interface TabAttachState {
   tabId: number;
   runId: string;
+  status: TabAttachStatus;
   startedAtMs: number;
   windowMs: number;
   attemptCount: number;
-  inFlight: boolean;
+  lastFailedAtMs: number | null;
   pendingRetry: boolean;
-  attached: boolean;
   closed: boolean;
   lastInjectedUrl: string | null;
+  lastTriggerReason: string | null;
 }
 
 export function createTabAttachState(
@@ -24,20 +31,22 @@ export function createTabAttachState(
   return {
     tabId,
     runId,
+    status: 'idle',
     startedAtMs,
     windowMs,
     attemptCount: 0,
-    inFlight: false,
+    lastFailedAtMs: null,
     pendingRetry: false,
-    attached: false,
     closed: false,
     lastInjectedUrl: null,
+    lastTriggerReason: null,
   };
 }
 
 export type TabUpdateDecision =
   | { action: 'launch'; attempt: number; triggerReason: string }
   | { action: 'queue'; triggerReason: string }
+  | { action: 'wait-cooldown'; remainingMs: number; triggerReason: string }
   | { action: 'ignore'; reason: string };
 
 export function isWithinAttachWindow(
@@ -64,8 +73,24 @@ export function doesUrlMatchOriginPattern(
 }
 
 /**
- * Decides whether a tabs.onUpdated event should inject immediately (e.g. on loading
- * once URL commits on the destination origin, first update with URL, or on complete).
+ * Computes remaining failure cooldown (ms) before another injection is permitted.
+ */
+export function getFailureCooldownRemainingMs(
+  state: TabAttachState,
+  nowMs: number,
+  cooldownMs = ATTACH_FAILURE_COOLDOWN_MS,
+): number {
+  if (state.status !== 'failed' || state.lastFailedAtMs === null) {
+    return 0;
+  }
+  const elapsedSinceFailure = nowMs - state.lastFailedAtMs;
+  return Math.max(0, cooldownMs - elapsedSinceFailure);
+}
+
+/**
+ * Serializes per-tab injections across tabs.onUpdated events using states:
+ * { idle, injecting, done, failed }.
+ * Never permits injection while status is 'injecting' or 'done', and enforces >= 300ms cooldown after 'failed'.
  */
 export function shouldTriggerOnTabUpdate(
   state: TabAttachState,
@@ -73,9 +98,10 @@ export function shouldTriggerOnTabUpdate(
   committedUrl: string | undefined,
   expectedOriginPattern: string,
   nowMs: number,
+  cooldownMs = ATTACH_FAILURE_COOLDOWN_MS,
 ): TabUpdateDecision {
-  if (state.attached) {
-    return { action: 'ignore', reason: 'already-attached' };
+  if (state.status === 'done') {
+    return { action: 'ignore', reason: 'blocked duplicate: state is done' };
   }
   if (state.closed) {
     return { action: 'ignore', reason: 'tab-closed' };
@@ -92,8 +118,6 @@ export function shouldTriggerOnTabUpdate(
   const hasCommittedTargetUrl =
     Boolean(committedUrl) && matchesExpectedOrigin;
 
-  // Inject early when a committed URL on the destination origin appears (even during "loading"),
-  // or when the tab reaches "complete".
   let triggerReason: string | null = null;
   if (hasCommittedTargetUrl && state.attemptCount === 0) {
     triggerReason = status ? `first-committed-${status}` : 'first-committed-url';
@@ -116,17 +140,25 @@ export function shouldTriggerOnTabUpdate(
     };
   }
 
-  if (state.inFlight) {
-    // Only queue another attempt if this looks like a new navigation / complete reload
-    // while inFlight; same-DOM complete while attempt 1 is still observing stays queued only
-    // in case attempt 1 fails cleanly or aborts.
+  if (state.status === 'injecting') {
     state.pendingRetry = true;
+    state.lastTriggerReason = triggerReason;
     return { action: 'queue', triggerReason };
   }
 
-  state.inFlight = true;
+  if (state.status === 'failed') {
+    const remaining = getFailureCooldownRemainingMs(state, nowMs, cooldownMs);
+    if (remaining > 0) {
+      state.pendingRetry = true;
+      state.lastTriggerReason = triggerReason;
+      return { action: 'wait-cooldown', remainingMs: remaining, triggerReason };
+    }
+  }
+
+  state.status = 'injecting';
   state.pendingRetry = false;
   state.attemptCount += 1;
+  state.lastTriggerReason = triggerReason;
   if (committedUrl) {
     state.lastInjectedUrl = committedUrl;
   }
@@ -135,22 +167,32 @@ export function shouldTriggerOnTabUpdate(
 
 export type AttemptCompletionDecision =
   | { action: 'done' }
-  | { action: 'retry-now'; attempt: number }
+  | { action: 'schedule-retry'; delayMs: number; reason: string }
   | { action: 'wait-for-next-update' }
   | { action: 'give-up'; reason: string };
 
+/**
+ * Transitions state from 'injecting' -> 'done' (when ok) or 'failed' (when !ok),
+ * respecting the >= 300ms cooldown before any queued retry.
+ */
 export function handleAttemptSettled(
   state: TabAttachState,
   ok: boolean,
   nowMs: number,
   latestUrl?: string,
+  cooldownMs = ATTACH_FAILURE_COOLDOWN_MS,
 ): AttemptCompletionDecision {
-  state.inFlight = false;
-
-  if (ok || state.attached) {
-    state.attached = true;
+  if (ok || state.status === 'done') {
+    state.status = 'done';
     state.pendingRetry = false;
     return { action: 'done' };
+  }
+
+  state.status = 'failed';
+  state.lastFailedAtMs = nowMs;
+
+  if (latestUrl) {
+    state.lastInjectedUrl = latestUrl;
   }
 
   if (state.closed) {
@@ -165,58 +207,29 @@ export function handleAttemptSettled(
 
   if (state.pendingRetry) {
     state.pendingRetry = false;
-    state.inFlight = true;
-    state.attemptCount += 1;
-    if (latestUrl) {
-      state.lastInjectedUrl = latestUrl;
-    }
-    return { action: 'retry-now', attempt: state.attemptCount };
+    return {
+      action: 'schedule-retry',
+      delayMs: cooldownMs,
+      reason: state.lastTriggerReason || 'queued-update',
+    };
   }
 
   return { action: 'wait-for-next-update' };
 }
 
-export interface FocusedPasteRetryInput {
-  attemptNumber: number;
-  maxRetries: number;
-  countIncreased: boolean;
-  isElementStillFocusedAndEditable: boolean;
-  alreadyAttached: boolean;
+/**
+ * Decides whether a follow-up fallback attach method may run after an action.
+ * Never tries another method if the previous action returned true (even if DOM count didn't change yet).
+ */
+export function mayTryNextAttachMethod(
+  actionOutcome: 'returned-true' | 'returned-false' | 'threw',
+): boolean {
+  return actionOutcome !== 'returned-true';
 }
 
-export type FocusedPasteRetryDecision =
-  | { action: 'attached' }
-  | { action: 'retry'; nextAttempt: number }
-  | { action: 'fallback'; reason: string };
-
-/**
- * Pure retry planner for the focused-element paste method:
- * re-checks attachment counts first, retries up to maxRetries (3) while the
- * element stays focused & editable, and falls back to selector-based methods otherwise.
- */
-export function decideFocusedPasteNextStep(
-  input: FocusedPasteRetryInput,
-): FocusedPasteRetryDecision {
-  if (input.alreadyAttached || input.countIncreased) {
-    return { action: 'attached' };
-  }
-
-  // attemptNumber 1 = initial try; retries remaining if attemptNumber <= maxRetries
-  if (input.attemptNumber <= input.maxRetries) {
-    if (!input.isElementStillFocusedAndEditable) {
-      return {
-        action: 'fallback',
-        reason: 'active element lost focus before retry',
-      };
-    }
-    return {
-      action: 'retry',
-      nextAttempt: input.attemptNumber + 1,
-    };
-  }
-
-  return {
-    action: 'fallback',
-    reason: `no attachment after ${input.attemptNumber} focused-paste tries`,
-  };
+export function didAttachmentCountIncrease(
+  beforeCount: number,
+  afterCount: number,
+): boolean {
+  return afterCount > beforeCount;
 }

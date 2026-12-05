@@ -6,7 +6,6 @@ import {
   buildAttachFailureReason,
   buildAttachmentCheckSelectors,
   decodeDataUrlToBytes,
-  FOCUSED_PASTE_DETECT_TIMEOUT_MS,
   formatAttachFailureToast,
   formatAttachSuccessToast,
   formatAttachTimingSummary,
@@ -16,7 +15,6 @@ import {
   getPermissionsToRemoveOnDisable,
   getRequestPermissionsPayload,
   hasNewAttachmentCount,
-  MAX_FOCUSED_PASTE_RETRIES,
   planImageDestinationAction,
 } from './attachTargets';
 
@@ -121,8 +119,8 @@ describe('attachTargets: permission decision logic', () => {
 });
 
 describe('attachTargets: fast count-based detection & timing summary formatting', () => {
-  it('uses a 1200ms hard detection limit and detects increases cleanly across re-checks', () => {
-    expect(ATTACH_DETECT_TIMEOUT_MS).toBe(1200);
+  it('uses a 2500ms document detection limit and detects increases cleanly across re-checks', () => {
+    expect(ATTACH_DETECT_TIMEOUT_MS).toBe(2500);
     expect(hasNewAttachmentCount(2, 2)).toBe(false);
     expect(hasNewAttachmentCount(2, 3)).toBe(true);
 
@@ -166,30 +164,30 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     expect(line).toContain('attachedAt=790ms');
   });
 
-  it('caps composer wait at 4000ms, focused-paste detection at 900ms, and builds exact page toasts', () => {
+  it('caps composer wait at 4000ms and builds exact page toasts with actions count', () => {
     expect(ATTACH_WAIT_TIMEOUT_MS).toBe(4000);
-    expect(FOCUSED_PASTE_DETECT_TIMEOUT_MS).toBe(900);
-    expect(MAX_FOCUSED_PASTE_RETRIES).toBe(3);
 
     expect(
       formatAttachSuccessToast({
         method: 'focused-paste',
         totalMs: 620.4,
         pageReadyMs: 410.2,
+        actions: 1,
       }),
     ).toBe(
-      'DrawSearch: attached via focused-paste in 620 ms (page ready at 410 ms)',
+      'DrawSearch: attached via focused-paste in 620 ms (page ready at 410 ms, actions=1)',
     );
 
     expect(
       formatAttachFailureToast({
         reason: 'no attachment confirmed',
         composerMs: 1200,
-        attempts: 4,
+        attempts: 1,
+        actions: 2,
         hasFocus: true,
       }),
     ).toBe(
-      'Auto-attach failed: no attachment confirmed. Image copied. Press Ctrl+V. [composer 1200 ms, attempts 4, hasFocus true]',
+      'Auto-attach failed: no attachment confirmed. Image copied. Press Ctrl+V. [composer 1200 ms, attempts 1, actions=2, hasFocus true]',
     );
 
     expect(buildAttachFailureReason('missed', false)).toContain(
@@ -200,10 +198,11 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
         reason: 'no composer found',
         composerMs: null,
         attempts: 1,
+        actions: 0,
         hasFocus: false,
       }),
     ).toBe(
-      'Auto-attach failed: document did not have focus (hasFocus=false); no composer found. Image copied. Press Ctrl+V. [composer none, attempts 1, hasFocus false]',
+      'Auto-attach failed: document did not have focus (hasFocus=false); no composer found. Image copied. Press Ctrl+V. [composer none, attempts 1, actions=0, hasFocus false]',
     );
   });
 });

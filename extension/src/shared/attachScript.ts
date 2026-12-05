@@ -1,5 +1,5 @@
 /**
- * Self-contained page injection script for fast, optional image auto-attach.
+ * Self-contained page injection script for fast, single-action optional image auto-attach.
  * IMPORTANT: attachImageToPage is serialized via chrome.scripting.executeScript({ func }),
  * so it MUST NOT reference any imported runtime values or outer module variables.
  * It NEVER reads clipboard contents via navigator.clipboard.read* and NEVER reads
@@ -18,6 +18,7 @@ export interface MethodTimingEntry {
 
 export interface AttachImageResult {
   ok: boolean;
+  maybeAttached?: boolean;
   method:
     | 'focused-paste'
     | 'execCommand-paste'
@@ -30,6 +31,7 @@ export interface AttachImageResult {
   composerFoundMs?: number;
   successDetectedMs?: number;
   attempts?: number;
+  actions?: number;
   hasFocus?: boolean;
   activeElementTag?: string | null;
   methodResults?: MethodTimingEntry[];
@@ -44,6 +46,14 @@ export async function attachImageToPage(
 ): Promise<AttachImageResult> {
   const t0 = typeof clickAtMs === 'number' ? clickAtMs : Date.now();
   const elapsed = () => Date.now() - t0;
+  const alog = (msg: string, extra?: Record<string, unknown>) => {
+    const line = `[DrawSearch][attach] attempt=${attemptNumber} ${msg} (+${elapsed()}ms)`;
+    if (extra) {
+      console.log(line, extra);
+    } else {
+      console.log(line);
+    }
+  };
   const tlog = (stage: string, extra?: Record<string, unknown>) => {
     const base = `[DrawSearch][attach][t] attempt=${attemptNumber} ${stage} +${elapsed()}ms`;
     if (extra) {
@@ -53,32 +63,39 @@ export async function attachImageToPage(
     }
   };
 
-  // Window-level per-tab guard + single-transfer dataUrl cache inside page
+  type InPageLockState = 'idle' | 'running' | 'done' | 'maybe-done';
   const globalWindow = window as unknown as {
-    __drawsearchImageAttached?: boolean;
+    __drawsearchAttachState?: InPageLockState;
     __drawsearchPendingDataUrl?: string;
   };
-  if (globalWindow.__drawsearchImageAttached) {
-    tlog('window-guard already attached');
+
+  const priorLockState: InPageLockState =
+    globalWindow.__drawsearchAttachState ?? 'idle';
+  if (
+    priorLockState === 'running' ||
+    priorLockState === 'done' ||
+    priorLockState === 'maybe-done'
+  ) {
+    alog(`blocked duplicate: in-page __drawsearchAttachState="${priorLockState}"`);
     return {
-      ok: true,
+      ok: priorLockState === 'done' || priorLockState === 'maybe-done',
+      maybeAttached: priorLockState === 'maybe-done',
       method: 'none',
-      reason: 'Already attached in page',
+      reason: `blocked duplicate: in-page state is ${priorLockState}`,
+      actions: 0,
       hasFocus: document.hasFocus(),
       activeElementTag: document.activeElement?.tagName ?? null,
     };
   }
+
+  globalWindow.__drawsearchAttachState = 'running';
+  alog(`in-page state ${priorLockState} -> running`);
 
   const resolvedDataUrl =
     dataUrl || globalWindow.__drawsearchPendingDataUrl || '';
   if (dataUrl) {
     globalWindow.__drawsearchPendingDataUrl = dataUrl;
   }
-
-  const markAttachedInPage = () => {
-    globalWindow.__drawsearchImageAttached = true;
-    delete globalWindow.__drawsearchPendingDataUrl;
-  };
 
   const showToast = (message: string, isSuccess: boolean): void => {
     try {
@@ -105,7 +122,7 @@ export async function attachImageToPage(
           border: 1px solid ${isSuccess ? 'rgba(34, 197, 94, 0.65)' : 'rgba(245, 158, 11, 0.6)'};
           border-radius: 10px;
           padding: 10px 14px;
-          max-width: 440px;
+          max-width: 460px;
           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
           font-size: 13px;
           font-weight: 600;
@@ -150,7 +167,7 @@ export async function attachImageToPage(
         'div[role="progressbar"]',
       ],
       waitTimeoutMs: 4000,
-      detectTimeoutMs: 1200,
+      detectTimeoutMs: 2500,
     },
     claude: {
       id: 'claude',
@@ -168,7 +185,7 @@ export async function attachImageToPage(
         '[data-testid*="attachment"]',
       ],
       waitTimeoutMs: 4000,
-      detectTimeoutMs: 1200,
+      detectTimeoutMs: 2500,
     },
     google: {
       id: 'google',
@@ -178,18 +195,35 @@ export async function attachImageToPage(
       fileInputSelectors: ['input[type="file"]'],
       attachmentSelectors: ['img[src^="blob:"]', 'img[src^="data:"]'],
       waitTimeoutMs: 4000,
-      detectTimeoutMs: 1200,
+      detectTimeoutMs: 2500,
     },
   };
 
   const config = siteConfigArg ?? defaultConfigs[destination];
+  let actionsExecuted = 0;
+
+  const setLockStateOnExit = (outcome: 'done' | 'maybe-done' | 'idle') => {
+    const nextState: InPageLockState =
+      outcome === 'done'
+        ? 'done'
+        : actionsExecuted > 0 || outcome === 'maybe-done'
+          ? 'maybe-done'
+          : 'idle';
+    globalWindow.__drawsearchAttachState = nextState;
+    if (nextState === 'done' || nextState === 'maybe-done') {
+      delete globalWindow.__drawsearchPendingDataUrl;
+    }
+    alog(`in-page state running -> ${nextState} (actions=${actionsExecuted})`);
+  };
+
   if (!config) {
+    setLockStateOnExit('idle');
     const hasFocusNow = document.hasFocus();
     const reason = hasFocusNow
       ? 'unsupported destination'
       : 'document did not have focus (hasFocus=false); unsupported destination';
     showToast(
-      `Auto-attach failed: ${reason}. Image copied. Press Ctrl+V. [composer none, attempts 0, hasFocus ${hasFocusNow}]`,
+      `Auto-attach failed: ${reason}. Image copied. Press Ctrl+V. [composer none, attempts 0, actions=0, hasFocus ${hasFocusNow}]`,
       false,
     );
     return {
@@ -197,20 +231,20 @@ export async function attachImageToPage(
       method: 'none',
       reason,
       attempts: 0,
+      actions: 0,
       hasFocus: hasFocusNow,
     };
   }
 
   const composerWaitCapMs = Math.min(config.waitTimeoutMs || 4000, 4000);
-  const focusedPasteLimitMs = 900;
-  const fallbackDetectLimitMs = Math.min(config.detectTimeoutMs || 1200, 1200);
-  const maxFocusedRetries = 3;
+  const detectLimitMs = 2500;
 
   const methodResults: MethodTimingEntry[] = [];
   let totalMethodAttempts = 0;
   let pageReadyMs: number | undefined;
 
   const failAndToast = (baseReason: string): AttachImageResult => {
+    setLockStateOnExit('idle');
     const hasFocusNow = document.hasFocus();
     const fullReason = hasFocusNow
       ? baseReason
@@ -225,11 +259,12 @@ export async function attachImageToPage(
       reason: fullReason,
       composerMs: pageReadyMs ?? null,
       attempts: totalMethodAttempts,
+      actions: actionsExecuted,
       hasFocus: hasFocusNow,
       methodResults,
     });
     showToast(
-      `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${totalMethodAttempts}, hasFocus ${hasFocusNow}]`,
+      `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${totalMethodAttempts}, actions=${actionsExecuted}, hasFocus ${hasFocusNow}]`,
       false,
     );
     return {
@@ -238,6 +273,7 @@ export async function attachImageToPage(
       reason: fullReason,
       composerFoundMs: pageReadyMs,
       attempts: totalMethodAttempts,
+      actions: actionsExecuted,
       hasFocus: hasFocusNow,
       activeElementTag: document.activeElement?.tagName ?? null,
       methodResults,
@@ -368,47 +404,34 @@ export async function attachImageToPage(
     return bestEl;
   };
 
-  const resolveAttachmentContainer = (targetEl: Element | null): Element => {
-    if (!targetEl || targetEl === document.body) {
-      return document.body || document.documentElement;
+  // Document-wide attachment detector counting unique media/attachment elements
+  const documentAttachmentSelector =
+    'img[src^="blob:"], img[src^="data:"], canvas, video, [data-testid*="attach" i], [data-testid*="upload" i], [data-testid*="file" i], [aria-label*="attach" i], [aria-label*="upload" i], [aria-label*="file" i], [class*="attach" i], [class*="upload" i], [class*="file" i]';
+
+  const countDocumentAttachments = (): number => {
+    const nodes = document.querySelectorAll(documentAttachmentSelector);
+    let count = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.id === 'drawsearch-attach-toast-host') {
+        continue;
+      }
+      count += 1;
     }
-    return (
-      targetEl.closest(
-        'form, fieldset, [data-testid*="composer"], [role="dialog"]',
-      ) ||
-      targetEl.parentElement?.parentElement ||
-      targetEl.parentElement ||
-      document.body ||
-      document.documentElement
-    );
+    return count;
   };
 
-  const countSelectors = Array.from(
-    new Set<string>([
-      'img',
-      'canvas',
-      'video',
-      'img[src^="blob:"]',
-      'img[src^="data:"]',
-      ...config.attachmentSelectors,
-    ]),
-  );
-
-  const countAttachmentsInContainer = (container: Element): number => {
-    let total = 0;
-    for (const sel of countSelectors) {
-      total += container.querySelectorAll(sel).length;
-    }
-    return total;
-  };
-
-  const waitForAttachmentIncrease = (
-    container: Element,
+  const waitForDocumentAttachmentIncrease = (
     baselineCount: number,
     timeoutMs: number,
   ): Promise<boolean> => {
-    if (countAttachmentsInContainer(container) > baselineCount) {
+    if (countDocumentAttachments() > baselineCount) {
       return Promise.resolve(true);
+    }
+
+    const observeRoot = document.documentElement || document.body;
+    if (!observeRoot) {
+      return Promise.resolve(false);
     }
 
     return new Promise((resolve) => {
@@ -429,14 +452,14 @@ export async function attachImageToPage(
       };
 
       const check = () => {
-        if (countAttachmentsInContainer(container) > baselineCount) {
+        if (countDocumentAttachments() > baselineCount) {
           finish(true);
         }
       };
 
       if (typeof MutationObserver !== 'undefined') {
         observer = new MutationObserver(check);
-        observer.observe(container, {
+        observer.observe(observeRoot, {
           childList: true,
           subtree: true,
           attributes: true,
@@ -505,22 +528,23 @@ export async function attachImageToPage(
 
   const succeed = (
     method: AttachImageResult['method'],
-    container: Element,
     beforeCount: number,
   ): AttachImageResult => {
     const totalMs = elapsed();
     const readyMs = pageReadyMs ?? totalMs;
-    markAttachedInPage();
+    setLockStateOnExit('done');
+    const afterCount = countDocumentAttachments();
     tlog('success detected', {
       method,
       totalMs,
       pageReadyMs: readyMs,
-      afterCount: countAttachmentsInContainer(container),
       beforeCount,
+      afterCount,
+      actions: actionsExecuted,
       hasFocus: document.hasFocus(),
     });
     showToast(
-      `DrawSearch: attached via ${method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms)`,
+      `DrawSearch: attached via ${method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
       true,
     );
     return {
@@ -529,6 +553,36 @@ export async function attachImageToPage(
       composerFoundMs: readyMs,
       successDetectedMs: totalMs,
       attempts: totalMethodAttempts,
+      actions: actionsExecuted,
+      hasFocus: document.hasFocus(),
+      activeElementTag: document.activeElement?.tagName ?? null,
+      methodResults,
+    };
+  };
+
+  const maybeAttached = (
+    method: AttachImageResult['method'],
+    beforeCount: number,
+  ): AttachImageResult => {
+    const totalMs = elapsed();
+    const readyMs = pageReadyMs ?? totalMs;
+    setLockStateOnExit('maybe-done');
+    alog(
+      `method="${method}" action returned true; no count increase after ${detectLimitMs}ms -> maybe-done (stopping without running another method)`,
+      { beforeCount, afterCount: countDocumentAttachments(), actions: actionsExecuted },
+    );
+    showToast(
+      `DrawSearch: image sent to the chat box. If it is missing, press Ctrl+V. (${Math.round(totalMs)} ms, page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
+      true,
+    );
+    return {
+      ok: true,
+      maybeAttached: true,
+      method,
+      reason: 'maybe attached: action returned true without DOM confirmation',
+      composerFoundMs: readyMs,
+      attempts: totalMethodAttempts,
+      actions: actionsExecuted,
       hasFocus: document.hasFocus(),
       activeElementTag: document.activeElement?.tagName ?? null,
       methodResults,
@@ -538,116 +592,86 @@ export async function attachImageToPage(
   const failures: string[] = [];
 
   /**
-   * Method 0 / First method: focused-element paste with 250ms/900ms retries (up to 3 retries).
+   * Executes one attach action, counts it, logs its return value, and waits up to 2500ms
+   * document-wide when it returns true. Never runs another method if the action returned true.
    */
-  const tryFocusedElementPasteLoop = async (
-    maxRetriesCount: number,
+  const runSingleAction = async (
+    methodName: AttachImageResult['method'],
+    executeFn: () => boolean,
   ): Promise<AttachImageResult | null> => {
-    let activeEl = document.activeElement;
-    if (!isEditableElement(activeEl)) {
+    const beforeCount = countDocumentAttachments();
+    totalMethodAttempts += 1;
+    const mStart = elapsed();
+
+    tlog(`method start: ${methodName}`, {
+      beforeCount,
+      hasFocus: document.hasFocus(),
+      activeElementTag: document.activeElement?.tagName ?? null,
+    });
+
+    let returnedOk = false;
+    try {
+      actionsExecuted += 1;
+      returnedOk = Boolean(executeFn());
+      alog(`action method=${methodName} returned=${returnedOk} actions=${actionsExecuted}`);
+    } catch (err) {
+      const mEnd = elapsed();
+      const msg = err instanceof Error ? err.message : String(err);
+      methodResults.push({
+        method: methodName,
+        startMs: mStart,
+        endMs: mEnd,
+        ok: false,
+      });
+      alog(`action method=${methodName} threw=${msg} actions=${actionsExecuted}`);
+      failures.push(`${methodName}: ${msg}`);
       return null;
     }
 
-    if (typeof pageReadyMs !== 'number') {
-      pageReadyMs = elapsed();
-      tlog('focused editable activeElement ready', {
-        tag: activeEl.tagName,
-        hasFocus: document.hasFocus(),
+    if (!returnedOk) {
+      const mEnd = elapsed();
+      methodResults.push({
+        method: methodName,
+        startMs: mStart,
+        endMs: mEnd,
+        ok: false,
       });
+      tlog(`method end: ${methodName}`, {
+        ok: false,
+        returnedOk: false,
+        durationMs: mEnd - mStart,
+      });
+      failures.push(`${methodName}: action returned false`);
+      return null;
     }
 
-    let container = resolveAttachmentContainer(activeEl);
-    let lastBaseline = countAttachmentsInContainer(container);
+    const attached = await waitForDocumentAttachmentIncrease(
+      beforeCount,
+      detectLimitMs,
+    );
+    const mEnd = elapsed();
+    methodResults.push({
+      method: methodName,
+      startMs: mStart,
+      endMs: mEnd,
+      ok: attached,
+    });
+    tlog(`method end: ${methodName}`, {
+      ok: attached,
+      returnedOk: true,
+      durationMs: mEnd - mStart,
+    });
 
-    for (let tryNum = 1; tryNum <= 1 + maxRetriesCount; tryNum++) {
-      if (globalWindow.__drawsearchImageAttached) {
-        return {
-          ok: true,
-          method: 'focused-paste',
-          composerFoundMs: pageReadyMs,
-          successDetectedMs: elapsed(),
-          attempts: totalMethodAttempts,
-          hasFocus: document.hasFocus(),
-          methodResults,
-        };
-      }
-
-      // Re-check counts right before every retry
-      if (tryNum > 1 && countAttachmentsInContainer(container) > lastBaseline) {
-        return succeed('focused-paste', container, lastBaseline);
-      }
-
-      activeEl = document.activeElement;
-      if (!isEditableElement(activeEl)) {
-        failures.push('focused-paste: activeElement lost focus');
-        break;
-      }
-
-      container = resolveAttachmentContainer(activeEl);
-      const beforeCount = countAttachmentsInContainer(container);
-      lastBaseline = beforeCount;
-      totalMethodAttempts += 1;
-      const mStart = elapsed();
-
-      tlog(`method start: focused-paste (try=${tryNum})`, {
-        hasFocus: document.hasFocus(),
-        activeElementTag: activeEl.tagName,
-        beforeCount,
-      });
-
-      try {
-        const execOk = document.execCommand('paste');
-        const attached = await waitForAttachmentIncrease(
-          container,
-          beforeCount,
-          focusedPasteLimitMs,
-        );
-        const mEnd = elapsed();
-        methodResults.push({
-          method: `focused-paste#${tryNum}`,
-          startMs: mStart,
-          endMs: mEnd,
-          ok: attached,
-        });
-        tlog(`method end: focused-paste (try=${tryNum})`, {
-          ok: attached,
-          execOk,
-          durationMs: mEnd - mStart,
-          hasFocus: document.hasFocus(),
-        });
-
-        // Re-check count before deciding retry/fallback
-        if (attached || countAttachmentsInContainer(container) > beforeCount) {
-          return succeed('focused-paste', container, beforeCount);
-        }
-
-        if (tryNum > maxRetriesCount) {
-          failures.push(
-            execOk
-              ? `focused-paste: no attachment after ${tryNum} tries`
-              : 'focused-paste: execCommand("paste") returned false',
-          );
-        }
-      } catch (err) {
-        const mEnd = elapsed();
-        const msg = err instanceof Error ? err.message : String(err);
-        methodResults.push({
-          method: `focused-paste#${tryNum}`,
-          startMs: mStart,
-          endMs: mEnd,
-          ok: false,
-        });
-        failures.push(`focused-paste: ${msg}`);
-        break;
-      }
+    if (attached) {
+      return succeed(methodName, beforeCount);
     }
 
-    return null;
+    // Action returned true, nothing detected after 2500ms -> maybe-attached; never run another method
+    return maybeAttached(methodName, beforeCount);
   };
 
   /**
-   * Immediately check document.activeElement at injection and every 250ms,
-   * while simultaneously watching for selector-based composer up to 4000ms.
+   * Wait up to 4000ms for a focused editable element OR a known composer selector.
    */
   const waitForFocusedOrComposer = (
     timeoutMs: number,
@@ -724,162 +748,46 @@ export async function attachImageToPage(
   };
 
   /**
-   * Runs fallback attach methods (execCommand-paste, file-input, simulated-paste, drop)
-   * on a target element + container, stopping immediately if count increases.
+   * Tries fallback attach methods sequentially (at most ONE action each), stopping immediately
+   * whenever any action returns true (confirmed or maybe-attached).
    */
   const runFallbackMethodsOnTarget = async (
     targetEl: Element | null,
     methodLabelPrefix: AttachImageResult['method'] | null,
     skipExecCommandOnTarget: boolean,
   ): Promise<AttachImageResult | null> => {
-    const container = resolveAttachmentContainer(targetEl);
-    let prevBaseline = countAttachmentsInContainer(container);
-    let prevMethod: AttachImageResult['method'] | null = null;
-
-    const recheckPrev = (): AttachImageResult | null => {
-      if (
-        prevMethod &&
-        countAttachmentsInContainer(container) > prevBaseline
-      ) {
-        return succeed(prevMethod, container, prevBaseline);
-      }
-      return null;
-    };
-
-    if (
-      targetEl &&
-      !skipExecCommandOnTarget &&
-      !globalWindow.__drawsearchImageAttached
-    ) {
+    if (targetEl && !skipExecCommandOnTarget) {
       const methodName: AttachImageResult['method'] =
         methodLabelPrefix || 'execCommand-paste';
-      const beforeCount = countAttachmentsInContainer(container);
-      prevBaseline = beforeCount;
-      prevMethod = methodName;
-      totalMethodAttempts += 1;
-      const mStart = elapsed();
-
-      tlog(`method start: ${methodName}`, {
-        beforeCount,
-        hasFocus: document.hasFocus(),
-        activeElementTag: document.activeElement?.tagName ?? null,
-      });
-
-      try {
+      const pasteRes = await runSingleAction(methodName, () => {
         focusAndPlaceCaret(targetEl);
-        const execOk = document.execCommand('paste');
-        const attached = await waitForAttachmentIncrease(
-          container,
-          beforeCount,
-          fallbackDetectLimitMs,
-        );
-        const mEnd = elapsed();
-        methodResults.push({
-          method: methodName,
-          startMs: mStart,
-          endMs: mEnd,
-          ok: attached,
-        });
-        tlog(`method end: ${methodName}`, {
-          ok: attached,
-          execOk,
-          durationMs: mEnd - mStart,
-        });
-        if (attached) {
-          return succeed(methodName, container, beforeCount);
-        }
-        failures.push(
-          execOk
-            ? `${methodName}: no attachment within ${fallbackDetectLimitMs}ms`
-            : `${methodName}: execCommand("paste") returned false`,
-        );
-      } catch (err) {
-        const mEnd = elapsed();
-        const msg = err instanceof Error ? err.message : String(err);
-        methodResults.push({
-          method: methodName,
-          startMs: mStart,
-          endMs: mEnd,
-          ok: false,
-        });
-        failures.push(`${methodName}: ${msg}`);
+        return document.execCommand('paste');
+      });
+      if (pasteRes) {
+        return pasteRes;
       }
     }
 
-    const late1 = recheckPrev();
-    if (late1) return late1;
-
     const fileInputEl = findAnyFileInput();
-    if (fileInputEl && !globalWindow.__drawsearchImageAttached) {
+    if (fileInputEl) {
       const dt = buildDataTransfer();
       if (dt) {
-        const beforeCount = countAttachmentsInContainer(container);
-        prevBaseline = beforeCount;
-        prevMethod = 'file-input';
-        totalMethodAttempts += 1;
-        const mStart = elapsed();
-
-        tlog('method start: file-input', {
-          beforeCount,
-          hasFocus: document.hasFocus(),
-        });
-
-        try {
+        const fileRes = await runSingleAction('file-input', () => {
           fileInputEl.files = dt.files;
           fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
           fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
-          const attached = await waitForAttachmentIncrease(
-            container,
-            beforeCount,
-            fallbackDetectLimitMs,
-          );
-          const mEnd = elapsed();
-          methodResults.push({
-            method: 'file-input',
-            startMs: mStart,
-            endMs: mEnd,
-            ok: attached,
-          });
-          tlog('method end: file-input', {
-            ok: attached,
-            durationMs: mEnd - mStart,
-          });
-          if (attached) {
-            return succeed('file-input', container, beforeCount);
-          }
-          failures.push('file-input: no attachment within 1200ms');
-        } catch (err) {
-          const mEnd = elapsed();
-          const msg = err instanceof Error ? err.message : String(err);
-          methodResults.push({
-            method: 'file-input',
-            startMs: mStart,
-            endMs: mEnd,
-            ok: false,
-          });
-          failures.push(`file-input: ${msg}`);
+          return (fileInputEl.files?.length ?? 0) > 0;
+        });
+        if (fileRes) {
+          return fileRes;
         }
       }
     }
 
-    const late2 = recheckPrev();
-    if (late2) return late2;
-
-    if (targetEl && !globalWindow.__drawsearchImageAttached) {
+    if (targetEl) {
       const dt = buildDataTransfer();
       if (dt) {
-        const beforeCount = countAttachmentsInContainer(container);
-        prevBaseline = beforeCount;
-        prevMethod = 'simulated-paste';
-        totalMethodAttempts += 1;
-        const mStart = elapsed();
-
-        tlog('method start: simulated-paste', {
-          beforeCount,
-          hasFocus: document.hasFocus(),
-        });
-
-        try {
+        const simRes = await runSingleAction('simulated-paste', () => {
           focusAndPlaceCaret(targetEl);
           let pasteEvent: ClipboardEvent;
           try {
@@ -896,61 +804,19 @@ export async function attachImageToPage(
             Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
           }
           targetEl.dispatchEvent(pasteEvent);
-
-          const attached = await waitForAttachmentIncrease(
-            container,
-            beforeCount,
-            fallbackDetectLimitMs,
-          );
-          const mEnd = elapsed();
-          methodResults.push({
-            method: 'simulated-paste',
-            startMs: mStart,
-            endMs: mEnd,
-            ok: attached,
-          });
-          tlog('method end: simulated-paste', {
-            ok: attached,
-            durationMs: mEnd - mStart,
-          });
-          if (attached) {
-            return succeed('simulated-paste', container, beforeCount);
-          }
-          failures.push('simulated-paste: no attachment within 1200ms');
-        } catch (err) {
-          const mEnd = elapsed();
-          const msg = err instanceof Error ? err.message : String(err);
-          methodResults.push({
-            method: 'simulated-paste',
-            startMs: mStart,
-            endMs: mEnd,
-            ok: false,
-          });
-          failures.push(`simulated-paste: ${msg}`);
+          return true;
+        });
+        if (simRes) {
+          return simRes;
         }
       }
     }
 
-    const late3 = recheckPrev();
-    if (late3) return late3;
-
-    if (targetEl && !globalWindow.__drawsearchImageAttached) {
+    if (targetEl) {
       const dt = buildDataTransfer();
       if (dt) {
-        const beforeCount = countAttachmentsInContainer(container);
-        prevBaseline = beforeCount;
-        prevMethod = 'drop';
-        totalMethodAttempts += 1;
-        const mStart = elapsed();
         const dropTarget = targetEl.closest?.('form') || targetEl;
-
-        tlog('method start: drop', {
-          beforeCount,
-          dropTag: dropTarget.tagName,
-          hasFocus: document.hasFocus(),
-        });
-
-        try {
+        const dropRes = await runSingleAction('drop', () => {
           for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
             let dragEvent: DragEvent;
             try {
@@ -968,51 +834,29 @@ export async function attachImageToPage(
             }
             dropTarget.dispatchEvent(dragEvent);
           }
-
-          const attached = await waitForAttachmentIncrease(
-            container,
-            beforeCount,
-            fallbackDetectLimitMs,
-          );
-          const mEnd = elapsed();
-          methodResults.push({
-            method: 'drop',
-            startMs: mStart,
-            endMs: mEnd,
-            ok: attached,
-          });
-          tlog('method end: drop', {
-            ok: attached,
-            durationMs: mEnd - mStart,
-          });
-          if (attached) {
-            return succeed('drop', container, beforeCount);
-          }
-          failures.push('drop: no attachment within 1200ms');
-        } catch (err) {
-          const mEnd = elapsed();
-          const msg = err instanceof Error ? err.message : String(err);
-          methodResults.push({
-            method: 'drop',
-            startMs: mStart,
-            endMs: mEnd,
-            ok: false,
-          });
-          failures.push(`drop: ${msg}`);
+          return true;
+        });
+        if (dropRes) {
+          return dropRes;
         }
       }
     }
 
-    return recheckPrev();
+    return null;
   };
 
   // Start immediately!
   const outcome = await waitForFocusedOrComposer(composerWaitCapMs);
 
   if (outcome.kind === 'focused') {
-    const focusedRes = await tryFocusedElementPasteLoop(maxFocusedRetries);
-    if (focusedRes) {
-      return focusedRes;
+    pageReadyMs = elapsed();
+    if (isEditableElement(document.activeElement)) {
+      const focusedRes = await runSingleAction('focused-paste', () =>
+        document.execCommand('paste'),
+      );
+      if (focusedRes) {
+        return focusedRes;
+      }
     }
 
     const activeFallbackTarget = isEditableElement(document.activeElement)
@@ -1026,7 +870,7 @@ export async function attachImageToPage(
     if (afterFocusedFallback) {
       return afterFocusedFallback;
     }
-    return failAndToast(failures[0] || 'focused-paste and fallbacks did not attach');
+    return failAndToast(failures[0] || 'focused-paste and fallbacks returned false');
   }
 
   if (outcome.kind === 'composer') {
@@ -1037,33 +881,39 @@ export async function attachImageToPage(
       activeElementTag: document.activeElement?.tagName ?? null,
     });
 
-    // Check if an editable element also became focused right as composer appeared
+    let skippedActivePaste = false;
     if (isEditableElement(document.activeElement)) {
-      const focusedRes = await tryFocusedElementPasteLoop(maxFocusedRetries);
+      const focusedRes = await runSingleAction('focused-paste', () =>
+        document.execCommand('paste'),
+      );
       if (focusedRes) {
         return focusedRes;
       }
+      skippedActivePaste = outcome.el === document.activeElement;
     }
 
     const composerRes = await runFallbackMethodsOnTarget(
       outcome.el,
       'execCommand-paste',
-      false,
+      skippedActivePaste,
     );
     if (composerRes) {
       return composerRes;
     }
-    return failAndToast(failures[0] || 'composer methods did not attach');
+    return failAndToast(failures[0] || 'composer methods returned false');
   }
 
-  // Timeout after 4s: try focused-element method once more, then largest visible editable element
+  // Timeout after 4s: try focused-element method once, then largest visible editable element
   tlog('4s composer wait timed out, trying late focused & largest editable fallbacks', {
     hasFocus: document.hasFocus(),
     activeElementTag: document.activeElement?.tagName ?? null,
   });
 
   if (isEditableElement(document.activeElement)) {
-    const lateFocusedRes = await tryFocusedElementPasteLoop(0);
+    pageReadyMs = elapsed();
+    const lateFocusedRes = await runSingleAction('focused-paste', () =>
+      document.execCommand('paste'),
+    );
     if (lateFocusedRes) {
       return lateFocusedRes;
     }
@@ -1087,7 +937,6 @@ export async function attachImageToPage(
       return largestRes;
     }
   } else {
-    // Still try file input if Lens / uploader has input[type=file] without any textbox
     const fileOnlyRes = await runFallbackMethodsOnTarget(null, null, true);
     if (fileOnlyRes) {
       return fileOnlyRes;

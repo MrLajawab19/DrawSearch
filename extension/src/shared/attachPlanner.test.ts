@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ATTACH_FAILURE_COOLDOWN_MS,
   createTabAttachState,
-  decideFocusedPasteNextStep,
+  didAttachmentCountIncrease,
   doesUrlMatchOriginPattern,
+  getFailureCooldownRemainingMs,
   handleAttemptSettled,
   isWithinAttachWindow,
+  mayTryNextAttachMethod,
   shouldTriggerOnTabUpdate,
 } from './attachPlanner';
 
-describe('attachPlanner: early injection timing, retries & per-tab guard', () => {
-  it('injects immediately on loading once destination origin url commits, before complete', () => {
+describe('attachPlanner: serialized per-tab state machine {idle, injecting, done, failed}', () => {
+  it('launches on committed URL, blocks overlapping injections while injecting/done, and transitions to done', () => {
     const state = createTabAttachState(42, 'run-1', 1000, 20000);
+    expect(state.status).toBe('idle');
 
     // Pre-commit event with no URL does not inject yet
     expect(
@@ -19,8 +23,9 @@ describe('attachPlanner: early injection timing, retries & per-tab guard', () =>
       action: 'ignore',
       reason: 'no-committed-url-yet',
     });
+    expect(state.status).toBe('idle');
 
-    // Committed destination URL during loading triggers attempt 1 immediately
+    // Committed destination URL transitions idle -> injecting
     expect(
       shouldTriggerOnTabUpdate(
         state,
@@ -34,11 +39,28 @@ describe('attachPlanner: early injection timing, retries & per-tab guard', () =>
       attempt: 1,
       triggerReason: 'first-committed-loading',
     });
+    expect(state.status).toBe('injecting');
 
-    // Succeeds -> future complete updates on same tab are ignored forever (per-tab guard)
+    // Overlapping complete event while injecting is refused/queued (never concurrent executeScript)
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'complete',
+        'https://chatgpt.com/?q=hello',
+        'https://chatgpt.com/*',
+        1250,
+      ),
+    ).toEqual({
+      action: 'queue',
+      triggerReason: 'status-complete',
+    });
+    expect(state.attemptCount).toBe(1);
+
+    // Succeeds -> state transitions injecting -> done and future updates are blocked forever
     expect(handleAttemptSettled(state, true, 1650)).toEqual({
       action: 'done',
     });
+    expect(state.status).toBe('done');
     expect(
       shouldTriggerOnTabUpdate(
         state,
@@ -49,11 +71,11 @@ describe('attachPlanner: early injection timing, retries & per-tab guard', () =>
       ),
     ).toEqual({
       action: 'ignore',
-      reason: 'already-attached',
+      reason: 'blocked duplicate: state is done',
     });
   });
 
-  it('queues an overlapping complete/redirect update while in flight and retries once settled as false', () => {
+  it('transitions to failed on non-ok and enforces 300ms cooldown before next injection', () => {
     const state = createTabAttachState(7, 'run-2', 0, 20000);
 
     expect(
@@ -63,35 +85,60 @@ describe('attachPlanner: early injection timing, retries & per-tab guard', () =>
         'https://claude.ai/new',
         'https://claude.ai/*',
         200,
-      ),
-    ).toEqual({
-      action: 'launch',
-      attempt: 1,
-      triggerReason: 'first-committed-loading',
-    });
+      ).action,
+    ).toBe('launch');
 
-    // Redirect or complete fires while attempt 1 is running
+    // Fails at 500ms without queued retry -> status becomes 'failed'
+    expect(handleAttemptSettled(state, false, 500, 'https://claude.ai/new')).toEqual({
+      action: 'wait-for-next-update',
+    });
+    expect(state.status).toBe('failed');
+    expect(getFailureCooldownRemainingMs(state, 650)).toBe(150);
+
+    // Update at 650ms (150ms after failure < 300ms cooldown) is refused with wait-cooldown
     expect(
       shouldTriggerOnTabUpdate(
         state,
         'complete',
-        'https://claude.ai/chat/123',
+        'https://claude.ai/new',
         'https://claude.ai/*',
-        900,
+        650,
       ),
     ).toEqual({
-      action: 'queue',
-      triggerReason: 'url-changed',
+      action: 'wait-cooldown',
+      remainingMs: 150,
+      triggerReason: 'status-complete',
     });
+    expect(state.attemptCount).toBe(1);
 
-    // Attempt 1 fails -> immediate retry
-    expect(handleAttemptSettled(state, false, 1200, 'https://claude.ai/chat/123')).toEqual({
-      action: 'retry-now',
+    // After 300ms cooldown (>= 800ms), retry is permitted and transitions failed -> injecting
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'complete',
+        'https://claude.ai/new',
+        'https://claude.ai/*',
+        500 + ATTACH_FAILURE_COOLDOWN_MS,
+      ),
+    ).toEqual({
+      action: 'launch',
       attempt: 2,
+      triggerReason: 'status-complete',
     });
-    expect(handleAttemptSettled(state, true, 1600)).toEqual({
-      action: 'done',
+    expect(state.status).toBe('injecting');
+  });
+
+  it('schedules retry with 300ms cooldown when an update queued while injecting', () => {
+    const state = createTabAttachState(8, 'run-2b', 0, 20000);
+    shouldTriggerOnTabUpdate(state, 'loading', 'https://claude.ai/new', 'https://claude.ai/*', 100);
+    shouldTriggerOnTabUpdate(state, 'complete', 'https://claude.ai/chat/123', 'https://claude.ai/*', 300);
+
+    expect(handleAttemptSettled(state, false, 900, 'https://claude.ai/chat/123')).toEqual({
+      action: 'schedule-retry',
+      delayMs: ATTACH_FAILURE_COOLDOWN_MS,
+      reason: 'url-changed',
     });
+    expect(state.status).toBe('failed');
   });
 
   it('validates origin matching and stops once 20s window expires or tab closes', () => {
@@ -119,76 +166,26 @@ describe('attachPlanner: early injection timing, retries & per-tab guard', () =>
     });
 
     const closedState = createTabAttachState(10, 'run-4', 1000, 20000);
-    expect(
-      shouldTriggerOnTabUpdate(
-        closedState,
-        'complete',
-        'https://chatgpt.com/',
-        'https://chatgpt.com/*',
-        1200,
-      ).action,
-    ).toBe('launch');
+    shouldTriggerOnTabUpdate(closedState, 'complete', 'https://chatgpt.com/', 'https://chatgpt.com/*', 1200);
     closedState.closed = true;
     expect(handleAttemptSettled(closedState, false, 1500)).toEqual({
       action: 'give-up',
       reason: 'tab-closed',
     });
   });
+});
 
-  it('plans focused-element paste retries up to 3 times while focused and stops immediately on count increase or lost focus', () => {
-    expect(
-      decideFocusedPasteNextStep({
-        attemptNumber: 1,
-        maxRetries: 3,
-        countIncreased: true,
-        isElementStillFocusedAndEditable: true,
-        alreadyAttached: false,
-      }),
-    ).toEqual({ action: 'attached' });
+describe('attachPlanner: method chaining & count comparison', () => {
+  it('never runs another attach method when the previous action returned true', () => {
+    expect(mayTryNextAttachMethod('returned-true')).toBe(false);
+    expect(mayTryNextAttachMethod('returned-false')).toBe(true);
+    expect(mayTryNextAttachMethod('threw')).toBe(true);
+  });
 
-    expect(
-      decideFocusedPasteNextStep({
-        attemptNumber: 1,
-        maxRetries: 3,
-        countIncreased: false,
-        isElementStillFocusedAndEditable: true,
-        alreadyAttached: false,
-      }),
-    ).toEqual({ action: 'retry', nextAttempt: 2 });
-
-    expect(
-      decideFocusedPasteNextStep({
-        attemptNumber: 3,
-        maxRetries: 3,
-        countIncreased: false,
-        isElementStillFocusedAndEditable: true,
-        alreadyAttached: false,
-      }),
-    ).toEqual({ action: 'retry', nextAttempt: 4 });
-
-    // After initial + 3 retries (attempt 4), fall back to other methods
-    expect(
-      decideFocusedPasteNextStep({
-        attemptNumber: 4,
-        maxRetries: 3,
-        countIncreased: false,
-        isElementStillFocusedAndEditable: true,
-        alreadyAttached: false,
-      }).action,
-    ).toBe('fallback');
-
-    // Stops focused retries immediately if element loses focus
-    expect(
-      decideFocusedPasteNextStep({
-        attemptNumber: 1,
-        maxRetries: 3,
-        countIncreased: false,
-        isElementStillFocusedAndEditable: false,
-        alreadyAttached: false,
-      }),
-    ).toEqual({
-      action: 'fallback',
-      reason: 'active element lost focus before retry',
-    });
+  it('detects document-wide attachment count increases accurately', () => {
+    expect(didAttachmentCountIncrease(0, 0)).toBe(false);
+    expect(didAttachmentCountIncrease(3, 3)).toBe(false);
+    expect(didAttachmentCountIncrease(3, 4)).toBe(true);
+    expect(didAttachmentCountIncrease(4, 2)).toBe(false);
   });
 });
