@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Welcome to DrawSearch</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --surface-muted: #f1f5f9;
+        --text: #0f172a;
+        --text-muted: #475569;
+        --border: #e2e8f0;
+        --accent: #0284c7;
+        --accent-soft: rgba(2, 132, 199, 0.1);
+        --kbd-bg: #e2e8f0;
+        --kbd-border: #cbd5e1;
+        --ok: #16a34a;
+        --warn: #b45309;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0b1120;
+          --surface: #0f172a;
+          --surface-muted: #1e293b;
+          --text: #f8fafc;
+          --text-muted: #94a3b8;
+          --border: rgba(255, 255, 255, 0.14);
+          --accent: #38bdf8;
+          --accent-soft: rgba(56, 189, 248, 0.14);
+          --kbd-bg: rgba(255, 255, 255, 0.1);
+          --kbd-border: rgba(255, 255, 255, 0.22);
+          --ok: #4ade80;
+          --warn: #fbbf24;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+        padding: 36px 20px 56px;
+      }
+
+      .container {
+        max-width: 780px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+      }
+
+      header {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 24px 28px;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+      }
+
+      .logo-ring {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        color: var(--accent);
+      }
+
+      h1 {
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+
+      .subtitle {
+        color: var(--text-muted);
+        font-size: 14px;
+        margin-top: 2px;
+      }
+
+      section.card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 20px 24px;
+      }
+
+      h2 {
+        font-size: 16px;
+        font-weight: 600;
+        margin-bottom: 12px;
+      }
+
+      .shortcut-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 16px;
+        margin-bottom: 10px;
+        font-size: 14px;
+      }
+
+      kbd,
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        background: var(--kbd-bg);
+        border: 1px solid var(--kbd-border);
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: 12.5px;
+      }
+
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: 14px;
+      }
+
+      .step {
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px 16px;
+      }
+
+      .step-num {
+        font-size: 11.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+        margin-bottom: 4px;
+      }
+
+      .step h3 {
+        font-size: 15px;
+        margin-bottom: 6px;
+      }
+
+      .step p,
+      .card p,
+      li {
+        font-size: 13.5px;
+        color: var(--text-muted);
+      }
+
+      .split-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+      }
+
+      .split-box {
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px 16px;
+      }
+
+      .split-box h3 {
+        font-size: 14px;
+        margin-bottom: 8px;
+      }
+
+      .label-local {
+        color: var(--ok);
+      }
+
+      .label-click {
+        color: var(--warn);
+      }
+
+      ul {
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .note {
+        margin-top: 8px;
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <header>
+        <div class="logo-ring" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+        </div>
+        <div>
+          <h1>Welcome to DrawSearch</h1>
+          <p class="subtitle">
+            Freeze any webpage, draw around text, code, or errors, and extract locally in seconds.
+          </p>
+        </div>
+      </header>
+
+      <section class="card">
+        <h2>1. How to Start a Capture</h2>
+        <div class="shortcut-banner">
+          <span>Press <kbd id="active-shortcut">Alt+Shift+S</kbd></span>
+          <span>or click the <strong>DrawSearch</strong> icon in your Chrome toolbar.</span>
+        </div>
+        <p class="note">
+          To customize this shortcut later, open <code>chrome://extensions/shortcuts</code> in Chrome's address bar and update <strong>DrawSearch</strong>.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>2. Three Steps: Draw, Pick, Act</h2>
+        <div class="steps">
+          <div class="step">
+            <div class="step-num">Step 1</div>
+            <h3>Draw</h3>
+            <p>
+              The visible tab freezes in memory. Draw a freehand shape around anything, or hold <kbd>Shift</kbd> to draw a rectangle.
+            </p>
+          </div>
+          <div class="step">
+            <div class="step-num">Step 2</div>
+            <h3>Pick</h3>
+            <p>
+              Offline OCR reads text inside your shape, repairs common code issues, and flags errors or stack traces automatically.
+            </p>
+          </div>
+          <div class="step">
+            <div class="step-num">Step 3</div>
+            <h3>Act</h3>
+            <p>
+              Copy plain text, Markdown, or a masked PNG image—or click Search Google, Ask Claude, Ask ChatGPT, or Explain error.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>3. Privacy: On Your Device vs. Only When You Click</h2>
+        <div class="split-grid">
+          <div class="split-box">
+            <h3 class="label-local">Runs Locally on Your Device</h3>
+            <ul>
+              <li>Visible tab screenshot stays in browser RAM only and is cleared on close.</li>
+              <li>Offline OCR runs locally inside an extension worker with bundled models.</li>
+              <li>Code cleanup, language detection, bracket checks, and error detection run offline.</li>
+              <li>Copy, Copy Markdown, and Copy image write only to your local clipboard.</li>
+            </ul>
+          </div>
+          <div class="split-box">
+            <h3 class="label-click">Sent Only When You Click</h3>
+            <ul>
+              <li>Nothing leaves your browser automatically.</li>
+              <li>Text or an optional question is sent only when you click <strong>Search Google</strong>, <strong>Ask Claude</strong>, <strong>Ask ChatGPT</strong>, or <strong>Explain error</strong>.</li>
+              <li>No accounts, no analytics, and no remote scripts.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>4. Pages Chrome Does Not Allow Extensions to Capture</h2>
+        <ul>
+          <li>Browser internal pages such as <code>chrome://settings</code>, <code>chrome://extensions</code>, and <code>devtools://</code>.</li>
+          <li>The Chrome Web Store (<code>chromewebstore.google.com</code>).</li>
+          <li>Local <code>file://</code> pages unless you enable <strong>Allow access to file URLs</strong> in extension details.</li>
+        </ul>
+      </section>
+    </main>
+
+    <script type="module" src="/src/onboarding/onboarding.ts"></script>
+  </body>
+</html>

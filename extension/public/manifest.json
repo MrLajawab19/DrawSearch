@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "DrawSearch",
-  "version": "0.1.0",
-  "description": "Freeze the visible tab and draw a shape around anything to select it locally.",
+  "version": "0.9.0",
+  "description": "Draw around any text, code, or error on a tab to extract locally, clean up code, copy, or send to Google, Claude, or ChatGPT.",
   "permissions": ["activeTab", "scripting", "offscreen", "clipboardWrite"],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

@@ -1,6 +1,6 @@
 {
   "name": "drawsearch-extension",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "private": true,
   "description": "DrawSearch Chrome Extension (Manifest V3)",
   "type": "module",
@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src",
     "build": "vite build && vite build --config vite.content.config.ts",
-    "check:ocr-assets": "node scripts/check-ocr-assets.mjs"
+    "check:ocr-assets": "node scripts/check-ocr-assets.mjs",
+    "package": "npm run build && npm run check:ocr-assets && node scripts/package-zip.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",

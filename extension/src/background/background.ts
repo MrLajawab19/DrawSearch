@@ -6,6 +6,7 @@ import {
   type OpenTabResponse,
   type ToggleOffResponse,
 } from '../shared/messages';
+import { shouldOpenOnboarding } from '../shared/onboarding';
 
 const OFFSCREEN_DOCUMENT_PATH = 'offscreen.html';
 
@@ -199,6 +200,15 @@ async function handleCaptureTrigger(tab?: chrome.tabs.Tab): Promise<void> {
     );
   }
 }
+
+// Open onboarding page once when extension is freshly installed
+chrome.runtime.onInstalled.addListener((details) => {
+  if (shouldOpenOnboarding(details.reason)) {
+    void chrome.tabs.create({
+      url: chrome.runtime.getURL('onboarding.html'),
+    });
+  }
+});
 
 // FR-ACT-1: Toolbar icon click triggers capture
 chrome.action.onClicked.addListener((tab) => {

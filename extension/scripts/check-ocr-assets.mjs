@@ -10,6 +10,8 @@ const requiredFiles = [
   'offscreen.html',
   'offscreen.js',
   'notice.html',
+  'onboarding.html',
+  'onboarding.js',
   'ocr/worker.min.js',
   'ocr/tesseract-core.wasm.js',
   'ocr/tesseract-core-simd.wasm.js',

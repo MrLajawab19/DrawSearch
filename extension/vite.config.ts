@@ -48,6 +48,7 @@ export default defineConfig({
         ),
         notice: path.resolve(import.meta.dirname, 'notice.html'),
         offscreen: path.resolve(import.meta.dirname, 'offscreen.html'),
+        onboarding: path.resolve(import.meta.dirname, 'onboarding.html'),
       },
       output: {
         entryFileNames: '[name].js',
