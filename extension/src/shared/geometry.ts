@@ -77,6 +77,123 @@ export function boundingRect(
   };
 }
 
+export type SelectionRectStatus = 'accepted' | 'expanded' | 'too_small';
+
+export interface SelectionRectResolution {
+  status: SelectionRectStatus;
+  rect: BoundingBox;
+  rawBox: BoundingBox;
+  reason?: string;
+}
+
+function expandSideCentered(
+  pos: number,
+  size: number,
+  minSize: number,
+  viewportLimit: number,
+): { pos: number; size: number; expanded: boolean } {
+  const target = Math.min(viewportLimit, minSize);
+  if (size >= target) {
+    return { pos, size, expanded: false };
+  }
+  const center = pos + size / 2;
+  let nextPos = center - target / 2;
+  if (nextPos < 0) {
+    nextPos = 0;
+  }
+  if (nextPos + target > viewportLimit) {
+    nextPos = Math.max(0, viewportLimit - target);
+  }
+  return {
+    pos: nextPos,
+    size: target,
+    expanded: true,
+  };
+}
+
+/**
+ * Resolves a raw freehand or rectangle stroke into a viewport-clamped
+ * selection rectangle without requiring path closure.
+ * - Rejects accidental gestures where both width and height are under 10 px.
+ * - Expands any single thin side (< 24 px, e.g. underline/vertical stroke) to at
+ *   least 24 px centered on the stroke and clamped inside the viewport.
+ */
+export function resolveSelectionRect(
+  points: Point[],
+  viewportWidth: number,
+  viewportHeight: number,
+  minGestureDimension = 10,
+  minSelectionSide = 24,
+): SelectionRectResolution {
+  const rawBox = computeBoundingBox(points);
+
+  if (viewportWidth <= 0 || viewportHeight <= 0) {
+    return {
+      status: 'too_small',
+      rect: { x: 0, y: 0, width: 0, height: 0 },
+      rawBox,
+      reason: 'Invalid viewport dimensions',
+    };
+  }
+
+  if (points.length < 2) {
+    return {
+      status: 'too_small',
+      rect: { x: 0, y: 0, width: 0, height: 0 },
+      rawBox,
+      reason: `Fewer than 2 points recorded (${points.length})`,
+    };
+  }
+
+  const clamped = boundingRect(points, viewportWidth, viewportHeight);
+
+  if (
+    clamped.width < minGestureDimension &&
+    clamped.height < minGestureDimension
+  ) {
+    return {
+      status: 'too_small',
+      rect: clamped,
+      rawBox,
+      reason: `Both width (${Math.round(clamped.width)}px) and height (${Math.round(clamped.height)}px) are under ${minGestureDimension}px`,
+    };
+  }
+
+  const horiz = expandSideCentered(
+    clamped.x,
+    clamped.width,
+    minSelectionSide,
+    viewportWidth,
+  );
+  const vert = expandSideCentered(
+    clamped.y,
+    clamped.height,
+    minSelectionSide,
+    viewportHeight,
+  );
+
+  const rect: BoundingBox = {
+    x: horiz.pos,
+    y: vert.pos,
+    width: horiz.size,
+    height: vert.size,
+  };
+
+  if (horiz.expanded || vert.expanded) {
+    return {
+      status: 'expanded',
+      rect,
+      rawBox,
+    };
+  }
+
+  return {
+    status: 'accepted',
+    rect,
+    rawBox,
+  };
+}
+
 /**
  * FR-SEL-10: Expands a bounding box by a given margin, clamped to image dimensions.
  */
@@ -104,8 +221,8 @@ export function expandBoundingBox(
  * Applies smoothing passes to remove jitter from freehand drawing strokes.
  */
 export function smoothPath(points: Point[], iterations = 2): Point[] {
-  if (points.length < 3) {
-    return [...points];
+  if (!Array.isArray(points) || points.length < 3 || iterations <= 0) {
+    return Array.isArray(points) ? [...points] : [];
   }
 
   let smoothed = [...points];

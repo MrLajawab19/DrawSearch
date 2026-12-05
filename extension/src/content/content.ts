@@ -21,12 +21,9 @@ import {
   type DetectErrorResult,
 } from '../shared/errorDetect';
 import {
-  autoClosePolygon,
   boundingRect,
-  createRectanglePolygon,
   cssToImageBoundingBox,
-  isTinyShape,
-  smoothPath,
+  resolveSelectionRect,
   type BoundingBox,
   type Point,
 } from '../shared/geometry';
@@ -567,6 +564,33 @@ class DrawSearchOverlay {
 
     const { width, height } = this.getViewportSize();
     this.ctx.clearRect(0, 0, width, height);
+
+    // Live feedback: dashed bounding rectangle growing with all recorded points
+    if (this.currentPoints.length >= 2) {
+      const liveResolved = resolveSelectionRect(
+        this.currentPoints,
+        width,
+        height,
+      );
+      const previewBox =
+        liveResolved.status === 'too_small'
+          ? boundingRect(this.currentPoints, width, height)
+          : liveResolved.rect;
+
+      if (previewBox.width >= 2 || previewBox.height >= 2) {
+        this.ctx.save();
+        this.ctx.setLineDash([6, 4]);
+        this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+        this.ctx.lineWidth = 1.5;
+        this.ctx.strokeRect(
+          previewBox.x,
+          previewBox.y,
+          previewBox.width,
+          previewBox.height,
+        );
+        this.ctx.restore();
+      }
+    }
 
     this.ctx.save();
     this.ctx.strokeStyle = '#ffffff';
@@ -1414,14 +1438,9 @@ class DrawSearchOverlay {
     await this.sendPromptToAiDestination(this.defaultAiDestination, prompt);
   };
 
-  private finalizeSelection(rawPolygon: Point[]): void {
+  private finalizeSelectionRect(cssBoundingBox: BoundingBox): void {
     const { width: viewportWidth, height: viewportHeight } =
       this.getViewportSize();
-    const cssBoundingBox = boundingRect(
-      rawPolygon,
-      viewportWidth,
-      viewportHeight,
-    );
 
     if (cssBoundingBox.width < 1 || cssBoundingBox.height < 1) {
       this.clearSelection();
@@ -1471,7 +1490,7 @@ class DrawSearchOverlay {
     try {
       this.selectionCanvas.setPointerCapture(e.pointerId);
     } catch {
-      // Ignore pointer capture errors
+      // Window capture fallback listeners will still handle release
     }
 
     this.requestActiveStrokeRender();
@@ -1483,42 +1502,95 @@ class DrawSearchOverlay {
     }
 
     this.isShiftMode = e.shiftKey;
-    this.currentPoints.push(this.getCanvasPoint(e));
+    const pt = this.getCanvasPoint(e);
+    if (this.isShiftMode && this.currentPoints.length >= 1) {
+      this.currentPoints = [this.currentPoints[0], pt];
+    } else {
+      this.currentPoints.push(pt);
+    }
     this.requestActiveStrokeRender();
   };
 
-  private onPointerEnd = (e: PointerEvent): void => {
-    if (!this.isDrawing || this.activePointerId !== e.pointerId) {
+  private finishStroke(
+    source: 'pointerup' | 'lostpointercapture' | 'pointercancel',
+    e?: PointerEvent,
+  ): void {
+    if (!this.isDrawing) {
+      return;
+    }
+    if (e && this.activePointerId !== null && e.pointerId !== this.activePointerId) {
       return;
     }
 
+    const pointerId = this.activePointerId;
+    if (e && source === 'pointerup' && this.currentPoints.length > 0) {
+      const releasePt = this.getCanvasPoint(e);
+      if (this.isShiftMode) {
+        this.currentPoints = [this.currentPoints[0], releasePt];
+      } else {
+        const lastPt = this.currentPoints[this.currentPoints.length - 1];
+        if (lastPt.x !== releasePt.x || lastPt.y !== releasePt.y) {
+          this.currentPoints.push(releasePt);
+        }
+      }
+    }
+
+    // Clear drawing flags before releasePointerCapture so re-entrant lostpointercapture does not double-fire
     this.isDrawing = false;
     this.activePointerId = null;
 
-    if (this.selectionCanvas) {
+    if (this.selectionCanvas && pointerId !== null) {
       try {
-        this.selectionCanvas.releasePointerCapture(e.pointerId);
+        if (this.selectionCanvas.hasPointerCapture?.(pointerId)) {
+          this.selectionCanvas.releasePointerCapture(pointerId);
+        }
       } catch {
         // Ignore
       }
     }
 
-    if (isTinyShape(this.currentPoints, 10)) {
+    const points = this.currentPoints;
+    this.currentPoints = [];
+
+    const { width: viewportWidth, height: viewportHeight } =
+      this.getViewportSize();
+    const resolution = resolveSelectionRect(
+      points,
+      viewportWidth,
+      viewportHeight,
+    );
+
+    console.debug('[DrawSearch] Selection release', {
+      event: source,
+      pointCount: points.length,
+      rawBox: resolution.rawBox,
+      clampedBox: resolution.rect,
+      branch: resolution.status,
+      reason: resolution.reason ?? null,
+    });
+
+    if (
+      resolution.status === 'too_small' ||
+      resolution.rect.width < 1 ||
+      resolution.rect.height < 1
+    ) {
       this.clearSelection();
-      this.currentPoints = [];
       return;
     }
 
-    const polygon =
-      this.isShiftMode && this.currentPoints.length >= 2
-        ? createRectanglePolygon(
-            this.currentPoints[0],
-            this.currentPoints[this.currentPoints.length - 1],
-          )
-        : autoClosePolygon(smoothPath(this.currentPoints, 2));
+    this.finalizeSelectionRect(resolution.rect);
+  }
 
-    this.currentPoints = [];
-    this.finalizeSelection(polygon);
+  private onWindowPointerUp = (e: PointerEvent): void => {
+    this.finishStroke('pointerup', e);
+  };
+
+  private onWindowPointerCancel = (e: PointerEvent): void => {
+    this.finishStroke('pointercancel', e);
+  };
+
+  private onLostPointerCapture = (e: PointerEvent): void => {
+    this.finishStroke('lostpointercapture', e);
   };
 
   private getFocusedPanelControl(event: KeyboardEvent): HTMLElement | null {
@@ -1670,9 +1742,17 @@ class DrawSearchOverlay {
 
   private bindEvents(): void {
     this.selectionCanvas?.addEventListener('pointerdown', this.onPointerDown);
-    this.selectionCanvas?.addEventListener('pointermove', this.onPointerMove);
-    this.selectionCanvas?.addEventListener('pointerup', this.onPointerEnd);
-    this.selectionCanvas?.addEventListener('pointercancel', this.onPointerEnd);
+    this.selectionCanvas?.addEventListener(
+      'lostpointercapture',
+      this.onLostPointerCapture,
+    );
+    window.addEventListener('pointermove', this.onPointerMove, { capture: true });
+    window.addEventListener('pointerup', this.onWindowPointerUp, {
+      capture: true,
+    });
+    window.addEventListener('pointercancel', this.onWindowPointerCancel, {
+      capture: true,
+    });
 
     this.extractedTextArea?.addEventListener('input', this.onTextAreaInput);
     this.questionInput?.addEventListener('input', this.applyPanelVisibility);
@@ -1715,12 +1795,19 @@ class DrawSearchOverlay {
 
   private unbindEvents(): void {
     this.selectionCanvas?.removeEventListener('pointerdown', this.onPointerDown);
-    this.selectionCanvas?.removeEventListener('pointermove', this.onPointerMove);
-    this.selectionCanvas?.removeEventListener('pointerup', this.onPointerEnd);
     this.selectionCanvas?.removeEventListener(
-      'pointercancel',
-      this.onPointerEnd,
+      'lostpointercapture',
+      this.onLostPointerCapture,
     );
+    window.removeEventListener('pointermove', this.onPointerMove, {
+      capture: true,
+    });
+    window.removeEventListener('pointerup', this.onWindowPointerUp, {
+      capture: true,
+    });
+    window.removeEventListener('pointercancel', this.onWindowPointerCancel, {
+      capture: true,
+    });
 
     this.extractedTextArea?.removeEventListener('input', this.onTextAreaInput);
     this.questionInput?.removeEventListener('input', this.applyPanelVisibility);

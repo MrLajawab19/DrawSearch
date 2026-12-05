@@ -10,6 +10,7 @@ import {
   expandBoundingBox,
   isTinyShape,
   pointInPolygon,
+  resolveSelectionRect,
   smoothPath,
   type Point,
 } from './geometry';
@@ -254,5 +255,105 @@ describe('Geometry: boundingRect', () => {
       width: 0,
       height: 0,
     });
+  });
+});
+
+describe('Geometry: resolveSelectionRect (open strokes, lines, tiny clicks, viewport clamping)', () => {
+  it('accepts an open C-shaped path using all raw points without closure', () => {
+    const cShape = [
+      { x: 260, y: 100 },
+      { x: 180, y: 100 },
+      { x: 120, y: 150 },
+      { x: 120, y: 230 },
+      { x: 180, y: 280 },
+      { x: 265, y: 280 },
+    ];
+    const res = resolveSelectionRect(cShape, 1280, 720);
+    expect(res.status).toBe('accepted');
+    expect(res.rect).toEqual({ x: 120, y: 100, width: 145, height: 180 });
+  });
+
+  it('expands a straight horizontal line (underline) to at least 24 px height centered on stroke', () => {
+    const horizontalLine = [
+      { x: 200, y: 300 },
+      { x: 350, y: 300 },
+      { x: 460, y: 300 },
+    ];
+    const res = resolveSelectionRect(horizontalLine, 1280, 720);
+    expect(res.status).toBe('expanded');
+    expect(res.rect).toEqual({ x: 200, y: 288, width: 260, height: 24 });
+  });
+
+  it('expands a vertical line to at least 24 px width centered on stroke', () => {
+    const verticalLine = [
+      { x: 500, y: 100 },
+      { x: 502, y: 260 },
+    ];
+    const res = resolveSelectionRect(verticalLine, 1280, 720);
+    expect(res.status).toBe('expanded');
+    expect(res.rect).toEqual({ x: 489, y: 100, width: 24, height: 160 });
+  });
+
+  it('ignores a tiny click or jitter smaller than 10x10 px', () => {
+    expect(resolveSelectionRect([{ x: 300, y: 300 }], 1280, 720).status).toBe(
+      'too_small',
+    );
+    const tinyClick = [
+      { x: 300, y: 300 },
+      { x: 304, y: 303 },
+      { x: 306, y: 307 },
+    ];
+    const res = resolveSelectionRect(tinyClick, 1280, 720);
+    expect(res.status).toBe('too_small');
+    expect(res.reason).toContain('under 10px');
+  });
+
+  it('clamps a path that leaves the viewport cleanly to viewport edges', () => {
+    const leavingViewport = [
+      { x: -40, y: 4 },
+      { x: 140, y: 6 },
+      { x: 1350, y: 780 },
+    ];
+    const res = resolveSelectionRect(leavingViewport, 1280, 720);
+    expect(res.status).toBe('accepted');
+    expect(res.rect).toEqual({ x: 0, y: 4, width: 1280, height: 716 });
+
+    // Thin horizontal underline right near top viewport edge stays inside [0, viewportHeight]
+    const topEdgeLine = [
+      { x: 50, y: 2 },
+      { x: 250, y: 2 },
+    ];
+    const edgeRes = resolveSelectionRect(topEdgeLine, 1280, 720);
+    expect(edgeRes.status).toBe('expanded');
+    expect(edgeRes.rect).toEqual({ x: 50, y: 0, width: 200, height: 24 });
+  });
+
+  it('accepts a closed circle and matches its exact outer bounding rectangle', () => {
+    const circle: Point[] = [];
+    const cx = 400;
+    const cy = 300;
+    const r = 80;
+    for (let deg = 0; deg <= 360; deg += 15) {
+      const rad = (deg * Math.PI) / 180;
+      circle.push({
+        x: Math.round(cx + r * Math.cos(rad)),
+        y: Math.round(cy + r * Math.sin(rad)),
+      });
+    }
+    const res = resolveSelectionRect(circle, 1280, 720);
+    expect(res.status).toBe('accepted');
+    expect(res.rect).toEqual({ x: 320, y: 220, width: 160, height: 160 });
+  });
+
+  it('never throws or blocks on open paths in smoothPath and autoClosePolygon', () => {
+    const openArc = [
+      { x: 10, y: 10 },
+      { x: 50, y: 40 },
+      { x: 90, y: 15 },
+    ];
+    expect(() => smoothPath(openArc, 2)).not.toThrow();
+    expect(() => autoClosePolygon(openArc)).not.toThrow();
+    expect(smoothPath([], 2)).toEqual([]);
+    expect(autoClosePolygon([])).toEqual([]);
   });
 });
