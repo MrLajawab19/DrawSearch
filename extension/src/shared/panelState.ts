@@ -24,12 +24,10 @@ export interface PanelVisibilityState {
   showSelectTextBtn: boolean;
   showCopyTextBtn: boolean;
   showCopyMarkdownBtn: boolean;
-  showCopyImageBtn: boolean;
   showExplainErrorBtn: boolean;
   showBackToImageBtn: boolean;
   canSearchGoogle: boolean;
   canAskAi: boolean;
-  canCopyImage: boolean;
   canSelectText: boolean;
 }
 
@@ -54,12 +52,10 @@ export function getPanelVisibility(
       showSelectTextBtn: false,
       showCopyTextBtn: false,
       showCopyMarkdownBtn: false,
-      showCopyImageBtn: false,
       showExplainErrorBtn: false,
       showBackToImageBtn: false,
       canSearchGoogle: false,
       canAskAi: false,
-      canCopyImage: false,
       canSelectText: false,
     };
   }
@@ -72,12 +68,10 @@ export function getPanelVisibility(
       showSelectTextBtn: true,
       showCopyTextBtn: false,
       showCopyMarkdownBtn: false,
-      showCopyImageBtn: true,
       showExplainErrorBtn: false,
       showBackToImageBtn: false,
       canSearchGoogle: true,
       canAskAi: true,
-      canCopyImage: true,
       canSelectText: true,
     };
   }
@@ -90,12 +84,10 @@ export function getPanelVisibility(
     showSelectTextBtn: false,
     showCopyTextBtn: true,
     showCopyMarkdownBtn: !input.isOcrRunning && input.hasText && input.isCode,
-    showCopyImageBtn: false,
     showExplainErrorBtn: !input.isOcrRunning && input.isError,
     showBackToImageBtn: true,
     canSearchGoogle: !input.isOcrRunning && input.hasText,
     canAskAi: !input.isOcrRunning && (input.hasText || input.hasQuestion),
-    canCopyImage: false,
     canSelectText: false,
   };
 }

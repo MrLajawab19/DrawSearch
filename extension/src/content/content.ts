@@ -83,8 +83,6 @@ class DrawSearchOverlay {
   private claudeBtn: HTMLButtonElement | null = null;
   private chatgptBtn: HTMLButtonElement | null = null;
   private explainErrorBtn: HTMLButtonElement | null = null;
-  private copyImageBtn: HTMLButtonElement | null = null;
-  private copyImageBtnText: HTMLSpanElement | null = null;
   private disclosurePrefixEl: HTMLSpanElement | null = null;
   private disclosureDestinationEl: HTMLElement | null = null;
   private disclosureSuffixEl: HTMLSpanElement | null = null;
@@ -200,22 +198,19 @@ class DrawSearchOverlay {
           <button id="copy-btn" class="action-btn primary hidden" type="button" title="Copy text (Enter or Ctrl+C)">
             <span id="copy-btn-text">Copy text</span>
           </button>
-          <button id="copy-markdown-btn" class="action-btn hidden" type="button" title="Copy as fenced Markdown code block">
-            <span id="copy-markdown-btn-text">Copy Markdown</span>
-          </button>
-          <button id="explain-error-btn" class="action-btn explain-highlight hidden" type="button">Explain error</button>
-          <button id="copy-image-btn" class="action-btn" type="button">
-            <span id="copy-image-btn-text">Copy image</span>
-          </button>
           <button id="chatgpt-btn" class="action-btn" type="button" data-dest="chatgpt">Ask ChatGPT</button>
           <button id="claude-btn" class="action-btn" type="button" data-dest="claude">Ask Claude</button>
           <button id="google-btn" class="action-btn" type="button" data-dest="google">Search Google</button>
+          <button id="explain-error-btn" class="action-btn explain-highlight hidden" type="button">Explain error</button>
+          <button id="copy-markdown-btn" class="action-btn hidden" type="button" title="Copy as fenced Markdown code block">
+            <span id="copy-markdown-btn-text">Copy Markdown</span>
+          </button>
         </div>
         <div class="disclosure-line">
           <span id="disclosure-prefix">Copies selection PNG to clipboard and opens </span><strong id="disclosure-destination">Claude</strong><span id="disclosure-suffix"> only when you click.</span>
         </div>
         <div class="panel-footer">
-          <span id="footer-hint" class="footer-hint"><kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks Claude · <kbd>Esc</kbd> clears</span>
+          <span id="footer-hint" class="footer-hint"><kbd>Enter</kbd> in question asks Claude · <kbd>Esc</kbd> clears selection</span>
         </div>
       </div>
     `;
@@ -291,12 +286,6 @@ class DrawSearchOverlay {
     this.explainErrorBtn = shadow.getElementById(
       'explain-error-btn',
     ) as HTMLButtonElement | null;
-    this.copyImageBtn = shadow.getElementById(
-      'copy-image-btn',
-    ) as HTMLButtonElement | null;
-    this.copyImageBtnText = shadow.getElementById(
-      'copy-image-btn-text',
-    ) as HTMLSpanElement | null;
     this.chatgptBtn = shadow.getElementById(
       'chatgpt-btn',
     ) as HTMLButtonElement | null;
@@ -357,7 +346,7 @@ class DrawSearchOverlay {
     if (this.panelMode === 'text') {
       this.footerHintEl.innerHTML = `<kbd>Enter</kbd> / <kbd>Ctrl+C</kbd> copy text · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> back to image`;
     } else {
-      this.footerHintEl.innerHTML = `<kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> clears selection`;
+      this.footerHintEl.innerHTML = `<kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> clears selection`;
     }
   }
 
@@ -434,8 +423,6 @@ class DrawSearchOverlay {
     this.copyMarkdownBtn = null;
     this.copyMarkdownBtnText = null;
     this.explainErrorBtn = null;
-    this.copyImageBtn = null;
-    this.copyImageBtnText = null;
     this.chatgptBtn = null;
     this.claudeBtn = null;
     this.googleBtn = null;
@@ -856,7 +843,6 @@ class DrawSearchOverlay {
     this.selectTextBtn?.classList.toggle('hidden', !vis.showSelectTextBtn);
     this.copyBtn?.classList.toggle('hidden', !vis.showCopyTextBtn);
     this.copyMarkdownBtn?.classList.toggle('hidden', !vis.showCopyMarkdownBtn);
-    this.copyImageBtn?.classList.toggle('hidden', !vis.showCopyImageBtn);
     this.explainErrorBtn?.classList.toggle('hidden', !vis.showExplainErrorBtn);
     this.backToImageBtn?.classList.toggle('hidden', !vis.showBackToImageBtn);
 
@@ -868,9 +854,6 @@ class DrawSearchOverlay {
     }
     if (this.copyMarkdownBtn) {
       this.copyMarkdownBtn.disabled = !hasText || this.isOcrRunning;
-    }
-    if (this.copyImageBtn) {
-      this.copyImageBtn.disabled = !vis.canCopyImage;
     }
     if (this.googleBtn) {
       this.googleBtn.disabled = !vis.canSearchGoogle;
@@ -916,10 +899,6 @@ class DrawSearchOverlay {
     if (this.ocrTimingText) {
       const { physicalBoundingBox } = this.selectionState;
       this.ocrTimingText.textContent = `${Math.round(physicalBoundingBox.width)} × ${Math.round(physicalBoundingBox.height)} px`;
-    }
-    if (this.copyImageBtn && this.copyImageBtnText) {
-      this.copyImageBtn.classList.remove('copied');
-      this.copyImageBtnText.textContent = 'Copy image';
     }
 
     this.renderCropThumbnail();
@@ -1278,27 +1257,6 @@ class DrawSearchOverlay {
     }
   };
 
-  private copySelectionImage = async (): Promise<void> => {
-    try {
-      await this.writeSelectionPngToClipboard();
-
-      if (this.copyImageBtn && this.copyImageBtnText) {
-        this.copyImageBtn.classList.add('copied');
-        this.copyImageBtnText.textContent = '✓ Copied image';
-      }
-      this.scheduleClose(350);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error('[DrawSearch] Copy image failed:', message);
-      if (this.ocrStatusText) {
-        this.ocrStatusText.textContent = 'Copy image failed';
-      }
-      if (this.ocrTimingText) {
-        this.ocrTimingText.textContent = message;
-      }
-    }
-  };
-
   private async openDestinationTab(url: string): Promise<void> {
     const res = await chrome.runtime.sendMessage<
       ExtensionMessage,
@@ -1645,14 +1603,12 @@ class DrawSearchOverlay {
       }
 
       if (event.key === 'Enter' && !event.shiftKey && focusedControl === null) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (this.panelMode === 'image') {
-          void this.copySelectionImage();
-        } else if (this.panelMode === 'text' && !this.isOcrRunning) {
+        if (this.panelMode === 'text' && !this.isOcrRunning) {
+          event.preventDefault();
+          event.stopPropagation();
           void this.copyExtractedText();
+          return;
         }
-        return;
       }
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
@@ -1666,14 +1622,10 @@ class DrawSearchOverlay {
             this.questionInput.selectionStart !==
               this.questionInput.selectionEnd);
 
-        if (!hasNativeInputSelection) {
+        if (!hasNativeInputSelection && this.panelMode === 'text' && !this.isOcrRunning) {
           event.preventDefault();
           event.stopPropagation();
-          if (this.panelMode === 'image') {
-            void this.copySelectionImage();
-          } else if (this.panelMode === 'text' && !this.isOcrRunning) {
-            void this.copyExtractedText();
-          }
+          void this.copyExtractedText();
           return;
         }
       }
@@ -1714,10 +1666,6 @@ class DrawSearchOverlay {
 
   private onExplainErrorClick = (): void => {
     void this.handleExplainError();
-  };
-
-  private onCopyImageClick = (): void => {
-    void this.copySelectionImage();
   };
 
   private onGoogleClick = (): void => {
@@ -1764,7 +1712,6 @@ class DrawSearchOverlay {
     this.copyBtn?.addEventListener('click', this.onCopyClick);
     this.copyMarkdownBtn?.addEventListener('click', this.onCopyMarkdownClick);
     this.explainErrorBtn?.addEventListener('click', this.onExplainErrorClick);
-    this.copyImageBtn?.addEventListener('click', this.onCopyImageClick);
     this.googleBtn?.addEventListener('click', this.onGoogleClick);
     this.claudeBtn?.addEventListener('click', this.onClaudeClick);
     this.chatgptBtn?.addEventListener('click', this.onChatgptClick);
@@ -1831,7 +1778,6 @@ class DrawSearchOverlay {
       'click',
       this.onExplainErrorClick,
     );
-    this.copyImageBtn?.removeEventListener('click', this.onCopyImageClick);
     this.googleBtn?.removeEventListener('click', this.onGoogleClick);
     this.claudeBtn?.removeEventListener('click', this.onClaudeClick);
     this.chatgptBtn?.removeEventListener('click', this.onChatgptClick);

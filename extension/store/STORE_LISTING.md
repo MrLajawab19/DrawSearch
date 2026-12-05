@@ -14,7 +14,7 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 
 ### How it works: Draw, Pick, Act
 1. **Draw:** Click the DrawSearch toolbar icon or press `Alt+Shift+S` (customizable at `chrome://extensions/shortcuts` or via the DrawSearch **Settings** page at right-click toolbar icon -> **Options**) to freeze the current tab and draw a freehand loop or `Shift`-drag — on release it snaps cleanly to an axis-aligned rectangle.
-2. **Pick (Image Mode First, Lazy OCR):** Every selection opens immediately in **Image mode** with a thumbnail preview and one-click actions (**Copy image**, **Ask ChatGPT**, **Ask Claude**, **Search Google**, and **Select text**) — zero OCR delay unless you need text. Clicking **Select text** runs bundled offline Tesseract OCR on the rectangle, cleans up code formatting when confident, and highlights stack traces with **Explain error**.
+2. **Pick (Image Mode First, Lazy OCR):** Every selection opens immediately in **Image mode** with a thumbnail preview and one-click actions (**Select text**, **Ask ChatGPT**, **Ask Claude**, and **Search Google**) — zero OCR delay unless you need text. Clicking **Select text** runs bundled offline Tesseract OCR on the rectangle, cleans up code formatting when confident, and highlights stack traces with **Explain error**.
 3. **Act:** In Image mode, DrawSearch puts the cropped PNG on your clipboard and opens Claude, ChatGPT, or Google Lens so you can paste directly with `Ctrl+V` (with any optional question carried cleanly). In Text mode, copy text, copy fenced Markdown, search Google for the text, or send text + your question to Claude or ChatGPT.
 
 ### Private by design
@@ -36,7 +36,7 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 `offscreen` is required so DrawSearch can initialize and reuse a local Tesseract.js WebAssembly OCR worker inside a Manifest V3 offscreen document (`chrome.offscreen.Reason.WORKERS`). MV3 service workers cannot directly host long-lived DOM/Web Worker environments for WASM OCR execution, and keeping OCR in a single bundled offscreen document ensures zero remote code and fast repeat captures.
 
 ### `clipboardWrite`
-`clipboardWrite` is required to write user-requested text (`Copy text`, `Copy Markdown`), cropped selection PNGs (`Copy image` as well as clipboard-for-paste on `Ask ChatGPT`, `Ask Claude`, and `Search Google` in Image mode), and pre-built prompts (`Ask Claude`, `Ask ChatGPT`, `Explain error` in Text mode) to the system clipboard immediately inside explicit click handlers. DrawSearch never reads or modifies the clipboard without a user click.
+`clipboardWrite` is required to write cropped selection PNGs for pasting when clicking `Ask ChatGPT`, `Ask Claude`, or `Search Google` in Image mode, user-requested text (`Copy text`, `Copy Markdown`), and pre-built prompts (`Ask Claude`, `Ask ChatGPT`, `Explain error` in Text mode) to the system clipboard immediately inside explicit click handlers. DrawSearch never reads or modifies the clipboard without a user click.
 
 ### `storage`
 `storage` (`chrome.storage.sync`) is used solely by the extension Settings page (`options.html`, accessible from right-click toolbar icon -> **Options**) to save and sync the user's single preference: their default AI destination (`Claude` or `ChatGPT`) for the `Enter` key in the optional question box and for **Explain error**. DrawSearch never stores screenshots, cropped images, OCR text, or browsing history in `chrome.storage`.

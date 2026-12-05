@@ -28,12 +28,13 @@ describe('panelState: getPanelVisibility', () => {
     expect(state.showPanel).toBe(true);
     expect(state.showTextArea).toBe(false);
     expect(state.showSelectTextBtn).toBe(true);
-    expect(state.showCopyImageBtn).toBe(true);
     expect(state.showCopyTextBtn).toBe(false);
     expect(state.showCopyMarkdownBtn).toBe(false);
+    expect(state.showExplainErrorBtn).toBe(false);
     expect(state.showBackToImageBtn).toBe(false);
     expect(state.canSearchGoogle).toBe(true);
     expect(state.canAskAi).toBe(true);
+    expect(state.canSelectText).toBe(true);
   });
 
   it('hides Copy Markdown for prose and shows it when code is confidently detected', () => {
@@ -48,8 +49,8 @@ describe('panelState: getPanelVisibility', () => {
     });
     expect(proseState.showCopyTextBtn).toBe(true);
     expect(proseState.showCopyMarkdownBtn).toBe(false);
+    expect(proseState.showExplainErrorBtn).toBe(false);
     expect(proseState.showBackToImageBtn).toBe(true);
-    expect(proseState.showCopyImageBtn).toBe(false);
     expect(proseState.showSelectTextBtn).toBe(false);
 
     const codeState = getPanelVisibility({
