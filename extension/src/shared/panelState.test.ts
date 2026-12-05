@@ -28,6 +28,7 @@ describe('panelState: getPanelVisibility', () => {
     expect(state.showPanel).toBe(true);
     expect(state.showTextArea).toBe(false);
     expect(state.showSelectTextBtn).toBe(true);
+    expect(state.showReadWithAiBtn).toBe(true);
     expect(state.showCopyTextBtn).toBe(false);
     expect(state.showCopyMarkdownBtn).toBe(false);
     expect(state.showExplainErrorBtn).toBe(false);
@@ -52,6 +53,7 @@ describe('panelState: getPanelVisibility', () => {
     expect(proseState.showExplainErrorBtn).toBe(false);
     expect(proseState.showBackToImageBtn).toBe(true);
     expect(proseState.showSelectTextBtn).toBe(false);
+    expect(proseState.showReadWithAiBtn).toBe(false);
 
     const codeState = getPanelVisibility({
       mode: 'text',

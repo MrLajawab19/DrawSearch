@@ -12,11 +12,13 @@ export type ExtensionMessage =
       target: 'background';
       type: 'DRAWSEARCH_OCR_REQUEST';
       cropDataUrl: string;
+      psm?: 3 | 11;
     }
   | {
       target: 'offscreen';
       type: 'DRAWSEARCH_OFFSCREEN_OCR';
       cropDataUrl: string;
+      psm?: 3 | 11;
     }
   | {
       target: 'background';

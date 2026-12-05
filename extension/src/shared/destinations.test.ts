@@ -7,6 +7,7 @@ import {
   DEFAULT_AI_DESTINATION,
   DESTINATION_URLS,
   MAX_PREFILL_ENCODED_LENGTH,
+  READ_WITH_AI_PROMPT,
 } from './destinations';
 
 describe('Destinations: buildAiPrompt (FR-AI-3)', () => {
@@ -106,5 +107,8 @@ describe('Destinations: buildAiDestinationLink (FR-AI-1..3)', () => {
       destinationLabel: 'ChatGPT',
     });
     expect(DESTINATION_URLS.googleLensUrl).toBe('https://lens.google.com/');
+    expect(READ_WITH_AI_PROMPT).toBe(
+      'Transcribe all text in this image exactly, line by line, keeping the original order. Output only the text.',
+    );
   });
 });

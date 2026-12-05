@@ -596,6 +596,7 @@ chrome.runtime.onMessage.addListener(
             target: 'offscreen',
             type: 'DRAWSEARCH_OFFSCREEN_OCR',
             cropDataUrl: message.cropDataUrl,
+            psm: message.psm,
           });
           sendResponse(ocrResponse);
         } catch (err) {

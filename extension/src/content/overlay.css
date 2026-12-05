@@ -587,6 +587,20 @@ kbd {
   display: none;
 }
 
+.ocr-low-conf-hint {
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #fbbf24;
+}
+
+.ocr-low-conf-hint.hidden {
+  display: none;
+}
+
 .action-btn.recommended {
   background: var(--ds-rec-bg, linear-gradient(135deg, #0284c7, #0ea5e9));
   border-color: var(--ds-rec-border, rgba(125, 211, 252, 0.85));

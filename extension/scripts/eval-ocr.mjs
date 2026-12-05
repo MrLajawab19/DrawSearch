@@ -1,12 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PNG } from 'pngjs';
-import { createWorker } from 'tesseract.js';
-import { prepareForOcr } from '../src/shared/imagePrep.ts';
+import { createWorker, PSM } from 'tesseract.js';
+import {
+  buildOcrCandidates,
+  computeMeanWordConfidence,
+  computeOutsideWordBoxEdgeRatio,
+  prepareForOcr,
+  scoreOcrResult,
+  shouldRunExtraOcrPasses,
+} from '../src/shared/imagePrep.ts';
 
 const EXTENSION_ROOT = path.resolve(import.meta.dirname, '..');
 const IMAGES_DIR = path.join(EXTENSION_ROOT, 'tests', 'fixtures', 'images');
-const TESSDATA_DIR = path.join(EXTENSION_ROOT, 'public', 'ocr', 'tessdata');
+const DEFAULT_TESSDATA_DIR = path.join(EXTENSION_ROOT, 'public', 'ocr', 'tessdata');
+const MAX_PASSES = 4;
+const TIME_BUDGET_MS = 4000;
+
+function parseArgs(argv) {
+  let langDir = process.env.EVAL_TESSDATA_DIR || DEFAULT_TESSDATA_DIR;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--lang-dir' && argv[i + 1]) {
+      langDir = path.resolve(argv[++i]);
+    }
+  }
+  return { langDir };
+}
 
 function normalizeText(text) {
   return text.replace(/\r\n/g, '\n').trim();
@@ -58,7 +77,87 @@ function formatPct(cer) {
   return `${(cer * 100).toFixed(2)}%`;
 }
 
+async function recognizeWithPsm(worker, state, buffer, psm) {
+  if (state.currentPsm !== psm) {
+    await worker.setParameters({
+      tessedit_pageseg_mode: psm === 11 ? PSM.SPARSE_TEXT : PSM.AUTO,
+    });
+    state.currentPsm = psm;
+  }
+  const result = await worker.recognize(buffer);
+  const words = (result.data?.words ?? []).map((w) => ({
+    text: w.text ?? '',
+    confidence: w.confidence ?? 0,
+    bbox: w.bbox ?? { x0: 0, y0: 0, x1: 0, y1: 0 },
+  }));
+  return {
+    text: result.data?.text ?? '',
+    words,
+  };
+}
+
+async function runNewPipeline(worker, state, rgba) {
+  const startMs = performance.now();
+  const candidates = buildOcrCandidates(rgba).slice(0, MAX_PASSES);
+
+  const cand1 = candidates[0];
+  const res1 = await recognizeWithPsm(
+    worker,
+    state,
+    encodeRgbaToPngBuffer(cand1.image),
+    cand1.psm,
+  );
+  const score1 = scoreOcrResult(res1.words);
+  const outsideRatio = computeOutsideWordBoxEdgeRatio(
+    rgba,
+    res1.words.map((w) => w.bbox),
+    cand1.scale,
+  );
+
+  let best = { cand: cand1, res: res1, score: score1 };
+  let passesUsed = 1;
+
+  const needExtra = shouldRunExtraOcrPasses({
+    width: rgba.width,
+    height: rgba.height,
+    wordCount: res1.words.length,
+    meanConfidence: score1.meanConfidence,
+    outsideEdgeRatio: outsideRatio,
+  });
+
+  if (needExtra) {
+    for (let i = 1; i < candidates.length; i++) {
+      if (performance.now() - startMs >= TIME_BUDGET_MS) {
+        break;
+      }
+      const cand = candidates[i];
+      const res = await recognizeWithPsm(
+        worker,
+        state,
+        encodeRgbaToPngBuffer(cand.image),
+        cand.psm,
+      );
+      passesUsed += 1;
+      const sc = scoreOcrResult(res.words);
+      if (sc.score > best.score.score) {
+        best = { cand, res, score: sc };
+      }
+    }
+  }
+
+  return {
+    text: best.res.text,
+    words: best.res.words.length,
+    picked: `${best.cand.id}/p${best.cand.psm}`,
+    passes: passesUsed,
+    elapsedMs: Math.round(performance.now() - startMs),
+  };
+}
+
 async function main() {
+  const { langDir } = parseArgs(process.argv.slice(2));
+  const modelPath = path.join(langDir, 'eng.traineddata');
+
   if (!fs.existsSync(IMAGES_DIR)) {
     console.log(
       `[eval:ocr] Fixture directory not found (${path.relative(EXTENSION_ROOT, IMAGES_DIR)}). Nothing to evaluate.`,
@@ -85,17 +184,22 @@ async function main() {
     return;
   }
 
-  if (!fs.existsSync(path.join(TESSDATA_DIR, 'eng.traineddata'))) {
+  if (!fs.existsSync(modelPath)) {
     console.log(
-      `[eval:ocr] Local traineddata not found at ${path.relative(EXTENSION_ROOT, TESSDATA_DIR)}. Skipping OCR evaluation.`,
+      `[eval:ocr] Local traineddata not found at ${modelPath}. Skipping OCR evaluation.`,
     );
     return;
   }
 
+  const modelBytes = fs.statSync(modelPath).size;
+  console.log(
+    `[eval:ocr] Using traineddata: ${modelPath} (${(modelBytes / (1024 * 1024)).toFixed(2)} MiB)`,
+  );
+
   let worker = null;
   try {
     worker = await createWorker('eng', 1, {
-      langPath: TESSDATA_DIR,
+      langPath: langDir,
       gzip: false,
       cacheMethod: 'none',
     });
@@ -107,7 +211,9 @@ async function main() {
     return;
   }
 
+  const state = { currentPsm: 3 };
   const rows = [];
+
   try {
     for (const pair of pairs) {
       const expected = fs.readFileSync(pair.txtPath, 'utf8');
@@ -119,19 +225,39 @@ async function main() {
         height: decoded.height,
       };
 
-      const rawResult = await worker.recognize(rawBuffer);
-      const rawCer = computeCer(expected, rawResult.data?.text ?? '');
+      const rawStart = performance.now();
+      const rawRes = await recognizeWithPsm(worker, state, rawBuffer, 3);
+      const rawMs = Math.round(performance.now() - rawStart);
+      const rawCer = computeCer(expected, rawRes.text);
 
-      const prep = prepareForOcr(rgba);
-      const prepBuffer = encodeRgbaToPngBuffer(prep.image);
-      const prepResult = await worker.recognize(prepBuffer);
-      const prepCer = computeCer(expected, prepResult.data?.text ?? '');
+      const prevStart = performance.now();
+      const prevPrep = prepareForOcr(rgba);
+      const prevRes = await recognizeWithPsm(
+        worker,
+        state,
+        encodeRgbaToPngBuffer(prevPrep.image),
+        3,
+      );
+      const prevMs = Math.round(performance.now() - prevStart);
+      const prevCer = computeCer(expected, prevRes.text);
+      const prevMean = computeMeanWordConfidence(prevRes.words);
+
+      const nextRes = await runNewPipeline(worker, state, rgba);
+      const nextCer = computeCer(expected, nextRes.text);
 
       rows.push({
         sample: pair.name,
         rawCer,
-        prepCer,
-        steps: prep.steps.join(' -> '),
+        rawWords: rawRes.words.length,
+        rawMs,
+        prevCer,
+        prevWords: prevRes.words.length,
+        prevMean,
+        prevMs,
+        nextCer,
+        nextWords: nextRes.words,
+        nextMs: nextRes.elapsedMs,
+        picked: `${nextRes.picked} (${nextRes.passes}x)`,
       });
     }
   } catch (err) {
@@ -148,23 +274,35 @@ async function main() {
     }
   }
 
-  const avgRawCer = rows.reduce((s, r) => s + r.rawCer, 0) / rows.length;
-  const avgPrepCer = rows.reduce((s, r) => s + r.prepCer, 0) / rows.length;
+  const avg = (getter) => rows.reduce((s, r) => s + getter(r), 0) / rows.length;
 
-  console.log('\nOCR Character Error Rate (CER) Evaluation');
-  console.log('Sample'.padEnd(28) + 'Raw CER'.padEnd(12) + 'Prep CER'.padEnd(12) + 'Steps');
-  console.log('-'.repeat(84));
-  for (const row of rows) {
+  console.log('\nOCR Pipeline Evaluation (Raw vs. Prev Prepared vs. New Multi-Candidate)');
+  console.log(
+    'Sample'.padEnd(24) +
+      'Raw CER/W/ms'.padEnd(20) +
+      'Prev CER/W/ms'.padEnd(20) +
+      'New CER/W/ms'.padEnd(20) +
+      'Picked',
+  );
+  console.log('-'.repeat(104));
+  for (const r of rows) {
+    const rawCol = `${formatPct(r.rawCer)}/${r.rawWords}w/${r.rawMs}ms`;
+    const prevCol = `${formatPct(r.prevCer)}/${r.prevWords}w/${r.prevMs}ms`;
+    const nextCol = `${formatPct(r.nextCer)}/${r.nextWords}w/${r.nextMs}ms`;
     console.log(
-      row.sample.padEnd(28) +
-        formatPct(row.rawCer).padEnd(12) +
-        formatPct(row.prepCer).padEnd(12) +
-        row.steps,
+      r.sample.padEnd(24) +
+        rawCol.padEnd(20) +
+        prevCol.padEnd(20) +
+        nextCol.padEnd(20) +
+        r.picked,
     );
   }
-  console.log('-'.repeat(84));
+  console.log('-'.repeat(104));
   console.log(
-    'AVERAGE'.padEnd(28) + formatPct(avgRawCer).padEnd(12) + formatPct(avgPrepCer),
+    'AVERAGE'.padEnd(24) +
+      `${formatPct(avg((r) => r.rawCer))}/${avg((r) => r.rawWords).toFixed(1)}w/${Math.round(avg((r) => r.rawMs))}ms`.padEnd(20) +
+      `${formatPct(avg((r) => r.prevCer))}/${avg((r) => r.prevWords).toFixed(1)}w/${Math.round(avg((r) => r.prevMs))}ms`.padEnd(20) +
+      `${formatPct(avg((r) => r.nextCer))}/${avg((r) => r.nextWords).toFixed(1)}w/${Math.round(avg((r) => r.nextMs))}ms`,
   );
   console.log('');
 }

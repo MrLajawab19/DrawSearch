@@ -1,4 +1,4 @@
-import { createWorker, type Worker } from 'tesseract.js';
+import { createWorker, PSM, type Worker } from 'tesseract.js';
 import type { OcrWord } from '../shared/layout';
 import type { ExtensionMessage, OcrMessageResponse } from '../shared/messages';
 
@@ -7,6 +7,7 @@ let isOcrAvailable = false;
 let initFailedPermanently = false;
 let initErrorReason: string | null = null;
 let initPromise: Promise<boolean> | null = null;
+let currentWorkerPsm: 3 | 11 = 3;
 
 async function attemptCreateWorker(): Promise<Worker> {
   const workerPath = chrome.runtime.getURL('ocr/worker.min.js');
@@ -73,6 +74,7 @@ async function ensureOcrWorker(): Promise<boolean> {
     // Attempt 1
     try {
       ocrWorker = await attemptCreateWorker();
+      currentWorkerPsm = 3;
       isOcrAvailable = true;
       initFailedPermanently = false;
       initErrorReason = null;
@@ -98,6 +100,7 @@ async function ensureOcrWorker(): Promise<boolean> {
     // Attempt 2 (retry once)
     try {
       ocrWorker = await attemptCreateWorker();
+      currentWorkerPsm = 3;
       isOcrAvailable = true;
       initFailedPermanently = false;
       initErrorReason = null;
@@ -130,7 +133,10 @@ async function ensureOcrWorker(): Promise<boolean> {
   return initPromise;
 }
 
-async function runOcr(cropDataUrl: string): Promise<OcrMessageResponse> {
+async function runOcr(
+  cropDataUrl: string,
+  psm: 3 | 11 = 3,
+): Promise<OcrMessageResponse> {
   const ready = await ensureOcrWorker();
   if (!ready || !ocrWorker) {
     return {
@@ -142,9 +148,16 @@ async function runOcr(cropDataUrl: string): Promise<OcrMessageResponse> {
 
   const start = performance.now();
   try {
+    if (psm !== currentWorkerPsm) {
+      await ocrWorker.setParameters({
+        tessedit_pageseg_mode: psm === 11 ? PSM.SPARSE_TEXT : PSM.AUTO,
+      });
+      currentWorkerPsm = psm;
+    }
+
     const result = await ocrWorker.recognize(cropDataUrl);
     const durationMs = Math.round(performance.now() - start);
-    console.debug(`[DrawSearch] OCR completed in ${durationMs}ms`);
+    console.debug(`[DrawSearch] OCR (PSM ${psm}) completed in ${durationMs}ms`);
 
     const words: OcrWord[] = (result.data.words || []).map((w) => ({
       text: w.text,
@@ -184,7 +197,7 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'DRAWSEARCH_OFFSCREEN_OCR') {
-      void runOcr(message.cropDataUrl).then(sendResponse);
+      void runOcr(message.cropDataUrl, message.psm ?? 3).then(sendResponse);
       return true;
     }
 

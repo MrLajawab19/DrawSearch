@@ -22,6 +22,7 @@ export interface PanelVisibilityState {
   showTextArea: boolean;
   showCodeControls: boolean;
   showSelectTextBtn: boolean;
+  showReadWithAiBtn: boolean;
   showCopyTextBtn: boolean;
   showCopyMarkdownBtn: boolean;
   showExplainErrorBtn: boolean;
@@ -50,6 +51,7 @@ export function getPanelVisibility(
       showTextArea: false,
       showCodeControls: false,
       showSelectTextBtn: false,
+      showReadWithAiBtn: false,
       showCopyTextBtn: false,
       showCopyMarkdownBtn: false,
       showExplainErrorBtn: false,
@@ -66,6 +68,7 @@ export function getPanelVisibility(
       showTextArea: false,
       showCodeControls: false,
       showSelectTextBtn: true,
+      showReadWithAiBtn: true,
       showCopyTextBtn: false,
       showCopyMarkdownBtn: false,
       showExplainErrorBtn: false,
@@ -82,6 +85,7 @@ export function getPanelVisibility(
     showTextArea: true,
     showCodeControls: !input.isOcrRunning && input.hasText,
     showSelectTextBtn: false,
+    showReadWithAiBtn: false,
     showCopyTextBtn: true,
     showCopyMarkdownBtn: !input.isOcrRunning && input.hasText && input.isCode,
     showExplainErrorBtn: !input.isOcrRunning && input.isError,

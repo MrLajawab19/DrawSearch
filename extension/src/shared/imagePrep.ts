@@ -382,3 +382,436 @@ export function getFallbackOcrOptions(
     minUpscale: pass1.scale,
   };
 }
+
+export type RgbChannel = 'r' | 'g' | 'b';
+
+export interface ChannelSelectionResult {
+  channel: RgbChannel;
+  score: number;
+  image: RgbaImage;
+}
+
+/**
+ * Extracts a single RGB channel as a grayscale RGBA image (R=G=B=channel, A preserved).
+ */
+export function extractRgbChannel(
+  image: RgbaImage,
+  channel: RgbChannel,
+): RgbaImage {
+  const offset = channel === 'r' ? 0 : channel === 'g' ? 1 : 2;
+  const src = image.data;
+  const out = new Uint8ClampedArray(src.length);
+  for (let i = 0; i < src.length; i += 4) {
+    const val = src[i + offset];
+    out[i] = val;
+    out[i + 1] = val;
+    out[i + 2] = val;
+    out[i + 3] = src[i + 3];
+  }
+  return { data: out, width: image.width, height: image.height };
+}
+
+/**
+ * Picks the R, G, or B channel with the highest mean local gradient contrast
+ * so colored text over saturated backgrounds (e.g. red on blue) stays separable.
+ */
+export function selectHighestLocalContrastChannel(
+  image: RgbaImage,
+): ChannelSelectionResult {
+  const { width, height, data } = image;
+  if (width <= 0 || height <= 0) {
+    return {
+      channel: 'r',
+      score: 0,
+      image: { data: new Uint8ClampedArray(data), width, height },
+    };
+  }
+
+  const channels: RgbChannel[] = ['r', 'g', 'b'];
+  let bestChannel: RgbChannel = 'r';
+  let bestScore = -1;
+
+  for (let c = 0; c < 3; c++) {
+    let gradSum = 0;
+    let count = 0;
+
+    if (width >= 2 && height >= 2) {
+      for (let y = 0; y < height - 1; y++) {
+        for (let x = 0; x < width - 1; x++) {
+          const idx = (y * width + x) * 4 + c;
+          const right = idx + 4;
+          const down = idx + width * 4;
+          gradSum +=
+            Math.abs(data[idx] - data[right]) + Math.abs(data[idx] - data[down]);
+          count += 1;
+        }
+      }
+    } else {
+      let minVal = 255;
+      let maxVal = 0;
+      for (let i = c; i < data.length; i += 4) {
+        if (data[i] < minVal) minVal = data[i];
+        if (data[i] > maxVal) maxVal = data[i];
+      }
+      gradSum = maxVal - minVal;
+      count = 1;
+    }
+
+    const score = count > 0 ? gradSum / count : 0;
+    if (score > bestScore) {
+      bestScore = score;
+      bestChannel = channels[c];
+    }
+  }
+
+  return {
+    channel: bestChannel,
+    score: Number(bestScore.toFixed(3)),
+    image: extractRgbChannel(image, bestChannel),
+  };
+}
+
+/**
+ * Adaptive-threshold binarization using an O(W*H) 2D integral image over a
+ * small local window of size (2*windowRadius + 1)^2. Pixels darker than
+ * `localMean - contrastBias` become black ink (0); others become white (255).
+ */
+export function adaptiveThresholdBinarize(
+  image: RgbaImage,
+  windowRadius = 7,
+  contrastBias = 10,
+): RgbaImage {
+  const { width, height, data } = image;
+  if (width <= 0 || height <= 0) {
+    return { data: new Uint8ClampedArray(data), width, height };
+  }
+
+  const total = width * height;
+  const lum = new Uint8Array(total);
+  const stride = width + 1;
+  const integral = new Float64Array(stride * (height + 1));
+
+  for (let y = 0; y < height; y++) {
+    let rowRunning = 0;
+    const rowOff = y * width;
+    const intRow = (y + 1) * stride;
+    const prevIntRow = y * stride;
+    for (let x = 0; x < width; x++) {
+      const idx = (rowOff + x) * 4;
+      const l = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
+      lum[rowOff + x] = l;
+      rowRunning += l;
+      integral[intRow + x + 1] = integral[prevIntRow + x + 1] + rowRunning;
+    }
+  }
+
+  const r = Math.max(1, Math.floor(windowRadius));
+  const out = new Uint8ClampedArray(data.length);
+
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(height - 1, y + r);
+    const topOff = y0 * stride;
+    const botOff = (y1 + 1) * stride;
+
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(width - 1, x + r);
+      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const sum =
+        integral[botOff + x1 + 1] -
+        integral[topOff + x1 + 1] -
+        integral[botOff + x0] +
+        integral[topOff + x0];
+      const localMean = sum / area;
+      const val = lum[y * width + x] < localMean - contrastBias ? 0 : 255;
+
+      const idx = (y * width + x) * 4;
+      out[idx] = val;
+      out[idx + 1] = val;
+      out[idx + 2] = val;
+      out[idx + 3] = data[idx + 3];
+    }
+  }
+
+  return { data: out, width, height };
+}
+
+export type OcrCandidateId =
+  | 'gray'
+  | 'gray-inverted'
+  | 'best-channel'
+  | 'adaptive-thresh';
+
+export interface OcrCandidate {
+  id: OcrCandidateId;
+  psm: 3 | 11;
+  image: RgbaImage;
+  steps: string[];
+  estimatedTextHeight: number;
+  scale: 1 | 2 | 3;
+  isDark: boolean;
+}
+
+function finalizePreparedGray(
+  grayImage: RgbaImage,
+  initialSteps: string[],
+  forceInvert?: boolean,
+): PreparedOcrResult {
+  const steps = [...initialSteps];
+  let current = grayImage;
+  const detectedDark = isDarkBackground(current);
+  const shouldInvert =
+    typeof forceInvert === 'boolean' ? forceInvert : detectedDark;
+  if (shouldInvert) {
+    current = invertImage(current);
+    steps.push('invert-bg');
+  }
+
+  current = stretchContrast(current);
+  steps.push('stretch-contrast');
+
+  const estimatedTextHeight = estimateTextHeight(current);
+  const scale = chooseUpscale(estimatedTextHeight);
+  if (scale > 1) {
+    current = upscaleImage(current, scale);
+    steps.push(`upscale-${scale}x`);
+  }
+
+  return {
+    image: current,
+    steps,
+    estimatedTextHeight,
+    scale,
+    isDark: detectedDark,
+  };
+}
+
+/**
+ * Builds up to 4 complementary preprocessed OCR candidates:
+ * 1. Standard grayscale pipeline (PSM 3)
+ * 2. Inverted-polarity grayscale (PSM 11 sparse text)
+ * 3. Highest-local-contrast RGB channel (PSM 11 sparse text)
+ * 4. Integral-image adaptive threshold binarization (PSM 11 sparse text)
+ */
+export function buildOcrCandidates(image: RgbaImage): OcrCandidate[] {
+  const base = prepareForOcr(image);
+  const c1: OcrCandidate = {
+    id: 'gray',
+    psm: 3,
+    ...base,
+  };
+
+  const grayInverted = prepareForOcr(image, { forceInvert: !base.isDark });
+  const c2: OcrCandidate = {
+    id: 'gray-inverted',
+    psm: 11,
+    ...grayInverted,
+  };
+
+  const bestCh = selectHighestLocalContrastChannel(image);
+  const chPrep = finalizePreparedGray(bestCh.image, [
+    `channel-${bestCh.channel}`,
+  ]);
+  const c3: OcrCandidate = {
+    id: 'best-channel',
+    psm: 11,
+    ...chPrep,
+  };
+
+  const adaptiveSource = prepareForOcr(image);
+  const radius = Math.max(7, Math.round(7 * adaptiveSource.scale));
+  const adaptiveBin = adaptiveThresholdBinarize(adaptiveSource.image, radius, 10);
+  const c4: OcrCandidate = {
+    id: 'adaptive-thresh',
+    psm: 11,
+    image: adaptiveBin,
+    steps: [...adaptiveSource.steps, `adaptive-thresh-r${radius}`],
+    estimatedTextHeight: adaptiveSource.estimatedTextHeight,
+    scale: adaptiveSource.scale,
+    isDark: adaptiveSource.isDark,
+  };
+
+  return [c1, c2, c3, c4];
+}
+
+export interface WordBboxLike {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/**
+ * Computes the fraction of sharp luminance edge pixels in the raw crop that
+ * fall outside all recognized word bounding boxes (scaled back from candidate coords).
+ */
+export function computeOutsideWordBoxEdgeRatio(
+  image: RgbaImage,
+  boxes: WordBboxLike[],
+  coordScale = 1,
+  edgeThreshold = 48,
+): number {
+  const { width, height, data } = image;
+  if (width < 2 || height < 2) {
+    return 0;
+  }
+
+  const safeScale = coordScale > 0 ? coordScale : 1;
+  const scaledBoxes = boxes.map((b) => ({
+    x0: b.x0 / safeScale - 2,
+    y0: b.y0 / safeScale - 2,
+    x1: b.x1 / safeScale + 2,
+    y1: b.y1 / safeScale + 2,
+  }));
+
+  const step = width * height > 400_000 ? 2 : 1;
+  let totalEdges = 0;
+  let outsideEdges = 0;
+
+  for (let y = 0; y < height - 1; y += step) {
+    for (let x = 0; x < width - 1; x += step) {
+      const idx = (y * width + x) * 4;
+      const right = idx + 4;
+      const down = idx + width * 4;
+      const lum = getLuminance(data[idx], data[idx + 1], data[idx + 2]);
+      const lumR = getLuminance(data[right], data[right + 1], data[right + 2]);
+      const lumD = getLuminance(data[down], data[down + 1], data[down + 2]);
+      if (Math.abs(lum - lumR) + Math.abs(lum - lumD) < edgeThreshold) {
+        continue;
+      }
+
+      totalEdges += 1;
+      let covered = false;
+      for (let k = 0; k < scaledBoxes.length; k++) {
+        const box = scaledBoxes[k];
+        if (x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) {
+        outsideEdges += 1;
+      }
+    }
+  }
+
+  return totalEdges > 0 ? Number((outsideEdges / totalEdges).toFixed(3)) : 0;
+}
+
+export interface ExtraOcrTriggerInput {
+  width: number;
+  height: number;
+  wordCount: number;
+  meanConfidence: number;
+  outsideEdgeRatio: number;
+}
+
+/**
+ * Triggers additional OCR candidates when pass 1 looks incomplete:
+ * - mean confidence below 70, OR
+ * - fewer than 6 words in a region larger than 150 x 60 px, OR
+ * - more than 30% of edge pixels fall outside recognized word bounding boxes.
+ */
+export function shouldRunExtraOcrPasses(input: ExtraOcrTriggerInput): boolean {
+  if (input.meanConfidence < 70) {
+    return true;
+  }
+  if (input.wordCount < 6 && input.width > 150 && input.height > 60) {
+    return true;
+  }
+  if (input.outsideEdgeRatio > 0.3) {
+    return true;
+  }
+  return false;
+}
+
+export interface OcrScoredWord {
+  text: string;
+  confidence: number;
+}
+
+export interface OcrScoreResult {
+  score: number;
+  goodWordCount: number;
+  garbageCount: number;
+  meanConfidence: number;
+}
+
+/**
+ * Flags obvious OCR noise tokens:
+ * - tokens with no letters or digits
+ * - single characters mixed with non-sentence symbols (e.g. "|a", "~1", "{x}")
+ * - symbol-dominated multi-character tokens where symbols exceed alphanumerics
+ */
+export function isGarbageOcrToken(rawText: string): boolean {
+  const compact = rawText.trim().replace(/\s+/g, '');
+  if (!compact) {
+    return true;
+  }
+
+  const chars = Array.from(compact);
+  const alnumChars = compact.match(/[\p{L}\p{N}]/gu) ?? [];
+  const alnumCount = alnumChars.length;
+  if (alnumCount === 0) {
+    return true;
+  }
+
+  const symbolCount = chars.length - alnumCount;
+  if (alnumCount === 1 && symbolCount >= 1) {
+    // Allow single letter/digit with a single trailing period or comma ("I.", "a,")
+    if (/^[\p{L}\p{N}][.,]$/u.test(compact)) {
+      return false;
+    }
+    return true;
+  }
+
+  if (symbolCount > alnumCount) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Scores an OCR pass by rewarding confident readable words (confidence >= 60)
+ * and penalizing garbage tokens, rather than trusting raw mean confidence alone.
+ */
+export function scoreOcrResult(words: OcrScoredWord[]): OcrScoreResult {
+  if (words.length === 0) {
+    return {
+      score: 0,
+      goodWordCount: 0,
+      garbageCount: 0,
+      meanConfidence: 0,
+    };
+  }
+
+  let goodWordCount = 0;
+  let garbageCount = 0;
+  for (const w of words) {
+    if (isGarbageOcrToken(w.text)) {
+      garbageCount += 1;
+    } else if (w.confidence >= 60) {
+      goodWordCount += 1;
+    }
+  }
+
+  const meanConfidence = computeMeanWordConfidence(words);
+  const score = Number(
+    (goodWordCount * 10 - garbageCount * 6 + meanConfidence * 0.25).toFixed(2),
+  );
+
+  return {
+    score,
+    goodWordCount,
+    garbageCount,
+    meanConfidence,
+  };
+}
+
+export function isLowConfidenceOcrResult(
+  result: Pick<OcrScoreResult, 'goodWordCount' | 'meanConfidence'>,
+): boolean {
+  return result.goodWordCount < 4 || result.meanConfidence < 60;
+}

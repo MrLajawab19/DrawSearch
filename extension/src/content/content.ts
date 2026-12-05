@@ -10,6 +10,7 @@ import {
   getDestinationLabel,
   IMAGE_COPIED_PASTE_MESSAGE,
   IMAGE_MODE_CLOSE_DELAY_MS,
+  READ_WITH_AI_PROMPT,
   type ActionDestinationId,
   type AiDestinationId,
 } from '../shared/destinations';
@@ -83,9 +84,13 @@ import {
   STROKE_TAIL_WIDTH_PX,
 } from '../shared/selectionStyle';
 import {
-  computeMeanWordConfidence,
-  getFallbackOcrOptions,
-  prepareForOcr,
+  buildOcrCandidates,
+  computeOutsideWordBoxEdgeRatio,
+  isLowConfidenceOcrResult,
+  scoreOcrResult,
+  shouldRunExtraOcrPasses,
+  type OcrCandidate,
+  type OcrScoreResult,
   type RgbaImage,
 } from '../shared/imagePrep';
 import { classifySelection } from '../shared/selectionClassifier';
@@ -101,6 +106,8 @@ interface SelectionState {
 
 const HOST_ID = 'drawsearch-overlay-host';
 const REGISTERED_FLAG = '__drawsearchExtensionLoaded';
+const OCR_MAX_PASSES = 4;
+const OCR_TIME_BUDGET_MS = 4000;
 
 class DrawSearchOverlay {
   private host: HTMLDivElement | null = null;
@@ -118,6 +125,8 @@ class DrawSearchOverlay {
   private ocrStatusText: HTMLDivElement | null = null;
   private ocrTimingText: HTMLDivElement | null = null;
   private classifierHintEl: HTMLDivElement | null = null;
+  private lowConfHintEl: HTMLDivElement | null = null;
+  private tryReadWithAiBtn: HTMLButtonElement | null = null;
   private backToImageBtn: HTMLButtonElement | null = null;
   private pasteNoticeEl: HTMLDivElement | null = null;
   private pasteNoticeTextEl: HTMLSpanElement | null = null;
@@ -135,6 +144,7 @@ class DrawSearchOverlay {
   private extractedTextArea: HTMLTextAreaElement | null = null;
   private questionInput: HTMLInputElement | null = null;
   private selectTextBtn: HTMLButtonElement | null = null;
+  private readWithAiBtn: HTMLButtonElement | null = null;
   private copyBtn: HTMLButtonElement | null = null;
   private copyBtnText: HTMLSpanElement | null = null;
   private copyMarkdownBtn: HTMLButtonElement | null = null;
@@ -241,6 +251,10 @@ class DrawSearchOverlay {
               <div id="ocr-status-text" class="status-text">Selection ready</div>
               <div id="ocr-timing-text" class="timing-text"></div>
               <div id="classifier-hint" class="classifier-hint hidden"></div>
+              <div id="ocr-low-conf-hint" class="ocr-low-conf-hint hidden" role="status">
+                <span>Not sure about this text.</span>
+                <button id="try-read-with-ai-btn" class="link-btn" type="button">Try Read with AI.</button>
+              </div>
             </div>
           </div>
           <button id="back-to-image-btn" class="link-btn back-link-btn hidden" type="button">Back to image</button>
@@ -296,6 +310,7 @@ class DrawSearchOverlay {
           </button>
           <button id="chatgpt-btn" class="action-btn" type="button" data-dest="chatgpt">Ask ChatGPT</button>
           <button id="claude-btn" class="action-btn" type="button" data-dest="claude">Ask Claude</button>
+          <button id="read-with-ai-btn" class="action-btn" type="button" title="Copy image and ask your default AI to transcribe all text">Read with AI</button>
           <button id="google-btn" class="action-btn" type="button" data-dest="google">Search Google</button>
           <button id="explain-error-btn" class="action-btn explain-highlight hidden" type="button">Explain error</button>
           <button id="copy-markdown-btn" class="action-btn hidden" type="button" title="Copy as fenced Markdown code block">
@@ -345,6 +360,12 @@ class DrawSearchOverlay {
     this.classifierHintEl = shadow.getElementById(
       'classifier-hint',
     ) as HTMLDivElement | null;
+    this.lowConfHintEl = shadow.getElementById(
+      'ocr-low-conf-hint',
+    ) as HTMLDivElement | null;
+    this.tryReadWithAiBtn = shadow.getElementById(
+      'try-read-with-ai-btn',
+    ) as HTMLButtonElement | null;
     this.backToImageBtn = shadow.getElementById(
       'back-to-image-btn',
     ) as HTMLButtonElement | null;
@@ -395,6 +416,9 @@ class DrawSearchOverlay {
     ) as HTMLInputElement | null;
     this.selectTextBtn = shadow.getElementById(
       'select-text-btn',
+    ) as HTMLButtonElement | null;
+    this.readWithAiBtn = shadow.getElementById(
+      'read-with-ai-btn',
     ) as HTMLButtonElement | null;
     this.copyBtn = shadow.getElementById(
       'copy-btn',
@@ -611,6 +635,8 @@ class DrawSearchOverlay {
     this.ocrStatusText = null;
     this.ocrTimingText = null;
     this.classifierHintEl = null;
+    this.lowConfHintEl = null;
+    this.tryReadWithAiBtn = null;
     this.backToImageBtn = null;
     this.pasteNoticeEl = null;
     this.pasteNoticeTextEl = null;
@@ -628,6 +654,7 @@ class DrawSearchOverlay {
     this.extractedTextArea = null;
     this.questionInput = null;
     this.selectTextBtn = null;
+    this.readWithAiBtn = null;
     this.copyBtn = null;
     this.copyBtnText = null;
     this.copyMarkdownBtn = null;
@@ -734,6 +761,9 @@ class DrawSearchOverlay {
     }
     if (this.bracketWarningEl) {
       this.bracketWarningEl.classList.add('hidden');
+    }
+    if (this.lowConfHintEl) {
+      this.lowConfHintEl.classList.add('hidden');
     }
   }
 
@@ -1166,6 +1196,7 @@ class DrawSearchOverlay {
 
     this.extractedTextArea?.classList.toggle('hidden', !vis.showTextArea);
     this.selectTextBtn?.classList.toggle('hidden', !vis.showSelectTextBtn);
+    this.readWithAiBtn?.classList.toggle('hidden', !vis.showReadWithAiBtn);
     this.copyBtn?.classList.toggle('hidden', !vis.showCopyTextBtn);
     this.copyMarkdownBtn?.classList.toggle('hidden', !vis.showCopyMarkdownBtn);
     this.explainErrorBtn?.classList.toggle('hidden', !vis.showExplainErrorBtn);
@@ -1173,6 +1204,9 @@ class DrawSearchOverlay {
 
     if (this.selectTextBtn) {
       this.selectTextBtn.disabled = !vis.canSelectText;
+    }
+    if (this.readWithAiBtn) {
+      this.readWithAiBtn.disabled = !vis.canAskAi;
     }
     if (this.copyBtn) {
       this.copyBtn.disabled = !hasText || this.isOcrRunning;
@@ -1424,6 +1458,9 @@ class DrawSearchOverlay {
     if (this.ocrTimingText) {
       this.ocrTimingText.textContent = '';
     }
+    if (this.lowConfHintEl) {
+      this.lowConfHintEl.classList.add('hidden');
+    }
 
     if (this.copyBtn && this.copyBtnText) {
       this.copyBtn.classList.remove('copied');
@@ -1444,17 +1481,31 @@ class DrawSearchOverlay {
         throw new Error('Failed to capture raw selection pixels for OCR.');
       }
 
-      const pass1Prep = prepareForOcr(rawCrop);
-      const pass1DataUrl = this.encodeRgbaToPngDataUrl(pass1Prep.image);
-      const response1 = await chrome.runtime.sendMessage<
-        ExtensionMessage,
-        OcrMessageResponse
-      >({
-        target: 'background',
-        type: 'DRAWSEARCH_OCR_REQUEST',
-        cropDataUrl: pass1DataUrl,
-      });
+      const ocrStartMs = performance.now();
+      const candidates = buildOcrCandidates(rawCrop).slice(0, OCR_MAX_PASSES);
 
+      const sendCandidate = async (
+        cand: OcrCandidate,
+      ): Promise<OcrMessageResponse> => {
+        const cropDataUrl = this.encodeRgbaToPngDataUrl(cand.image);
+        return chrome.runtime.sendMessage<
+          ExtensionMessage,
+          OcrMessageResponse
+        >({
+          target: 'background',
+          type: 'DRAWSEARCH_OCR_REQUEST',
+          cropDataUrl,
+          psm: cand.psm,
+        });
+      };
+
+      let bestCandidate: OcrCandidate | null = null;
+      let bestResponse: Extract<OcrMessageResponse, { ok: true }> | null = null;
+      let bestScore: OcrScoreResult | null = null;
+      let lastFailure: OcrMessageResponse | null = null;
+
+      const pass1Cand = candidates[0];
+      const resp1 = await sendCandidate(pass1Cand);
       if (
         sessionId !== this.activeOcrSessionId ||
         !this.selectionState.active ||
@@ -1463,73 +1514,98 @@ class DrawSearchOverlay {
         return;
       }
 
-      const pass1MeanConf =
-        response1 && response1.ok ? computeMeanWordConfidence(response1.words) : 0;
-      console.debug('[DrawSearch][ocr] pass 1:', {
-        steps: pass1Prep.steps,
-        estimatedTextHeight: Math.round(pass1Prep.estimatedTextHeight * 10) / 10,
-        scale: pass1Prep.scale,
-        isDark: pass1Prep.isDark,
-        ok: Boolean(response1?.ok),
-        words: response1?.ok ? response1.words.length : 0,
-        meanConfidence: Math.round(pass1MeanConf * 10) / 10,
-        durationMs: response1?.ok ? response1.durationMs : 0,
-      });
-
-      let chosenPrep = pass1Prep;
-      let chosenResponse = response1;
-      let chosenPassLabel = 'pass 1';
-
-      if (!response1 || !response1.ok || pass1MeanConf < 60) {
-        const fallbackOptions = getFallbackOcrOptions(pass1Prep);
-        const pass2Prep = prepareForOcr(rawCrop, fallbackOptions);
-        const pass2DataUrl = this.encodeRgbaToPngDataUrl(pass2Prep.image);
-        const response2 = await chrome.runtime.sendMessage<
-          ExtensionMessage,
-          OcrMessageResponse
-        >({
-          target: 'background',
-          type: 'DRAWSEARCH_OCR_REQUEST',
-          cropDataUrl: pass2DataUrl,
+      let needExtra = false;
+      if (resp1 && resp1.ok) {
+        const s1 = scoreOcrResult(resp1.words);
+        const outsideEdgeRatio = computeOutsideWordBoxEdgeRatio(
+          rawCrop,
+          resp1.words.map((w) => w.bbox),
+          pass1Cand.scale,
+        );
+        console.debug('[DrawSearch][ocr] pass 1:', {
+          id: pass1Cand.id,
+          psm: pass1Cand.psm,
+          steps: pass1Cand.steps,
+          scale: pass1Cand.scale,
+          words: resp1.words.length,
+          goodWords: s1.goodWordCount,
+          garbage: s1.garbageCount,
+          meanConf: s1.meanConfidence,
+          score: s1.score,
+          outsideEdgeRatio,
+          durationMs: resp1.durationMs,
         });
 
-        if (
-          sessionId !== this.activeOcrSessionId ||
-          !this.selectionState.active ||
-          this.panelMode !== 'text'
-        ) {
-          return;
-        }
-
-        const pass2MeanConf =
-          response2 && response2.ok ? computeMeanWordConfidence(response2.words) : 0;
-        console.debug('[DrawSearch][ocr] pass 2 fallback:', {
-          steps: pass2Prep.steps,
-          scale: pass2Prep.scale,
-          ok: Boolean(response2?.ok),
-          words: response2?.ok ? response2.words.length : 0,
-          meanConfidence: Math.round(pass2MeanConf * 10) / 10,
-          durationMs: response2?.ok ? response2.durationMs : 0,
+        bestCandidate = pass1Cand;
+        bestResponse = resp1;
+        bestScore = s1;
+        needExtra = shouldRunExtraOcrPasses({
+          width: rawCrop.width,
+          height: rawCrop.height,
+          wordCount: resp1.words.length,
+          meanConfidence: s1.meanConfidence,
+          outsideEdgeRatio,
         });
+      } else {
+        lastFailure = resp1 ?? null;
+        needExtra = !resp1?.initFailed;
+      }
 
-        const shouldUsePass2 =
-          Boolean(response2 && response2.ok) &&
-          (!response1 ||
-            !response1.ok ||
-            (response2.ok && response2.words.length > 0 && pass2MeanConf > pass1MeanConf));
+      if (needExtra) {
+        for (let i = 1; i < candidates.length; i++) {
+          if (performance.now() - ocrStartMs >= OCR_TIME_BUDGET_MS) {
+            console.debug(
+              `[DrawSearch][ocr] 4s time budget reached before pass ${i + 1}, stopping`,
+            );
+            break;
+          }
 
-        if (shouldUsePass2) {
-          chosenPrep = pass2Prep;
-          chosenResponse = response2;
-          chosenPassLabel = 'pass 2';
+          const cand = candidates[i];
+          const resp = await sendCandidate(cand);
+          if (
+            sessionId !== this.activeOcrSessionId ||
+            !this.selectionState.active ||
+            this.panelMode !== 'text'
+          ) {
+            return;
+          }
+
+          if (!resp || !resp.ok) {
+            lastFailure = resp ?? null;
+            if (resp?.initFailed) {
+              break;
+            }
+            continue;
+          }
+
+          const sc = scoreOcrResult(resp.words);
+          console.debug(`[DrawSearch][ocr] pass ${i + 1}:`, {
+            id: cand.id,
+            psm: cand.psm,
+            steps: cand.steps,
+            scale: cand.scale,
+            words: resp.words.length,
+            goodWords: sc.goodWordCount,
+            garbage: sc.garbageCount,
+            meanConf: sc.meanConfidence,
+            score: sc.score,
+            durationMs: resp.durationMs,
+          });
+
+          if (!bestResponse || !bestScore || sc.score > bestScore.score) {
+            bestCandidate = cand;
+            bestResponse = resp;
+            bestScore = sc;
+          }
         }
       }
 
       this.isOcrRunning = false;
 
-      if (!chosenResponse || !chosenResponse.ok) {
-        const reason = chosenResponse?.error || 'Unknown OCR failure';
-        if (chosenResponse?.initFailed) {
+      if (!bestResponse || !bestCandidate || !bestScore) {
+        const failure = lastFailure && !lastFailure.ok ? lastFailure : null;
+        const reason = failure?.error || 'Unknown OCR failure';
+        if (failure?.initFailed) {
           if (this.ocrStatusText) {
             this.ocrStatusText.textContent = 'OCR engine failed to start';
           }
@@ -1551,13 +1627,13 @@ class DrawSearchOverlay {
         return;
       }
 
-      const chosenConfidence = computeMeanWordConfidence(chosenResponse.words);
+      const totalElapsedMs = Math.round(performance.now() - ocrStartMs);
       console.debug(
-        `[DrawSearch][ocr] selected ${chosenPassLabel} (${chosenResponse.durationMs}ms, meanConf=${Math.round(chosenConfidence * 10) / 10}, steps=${chosenPrep.steps.join('>')})`,
+        `[DrawSearch][ocr] selected ${bestCandidate.id} (psm=${bestCandidate.psm}, score=${bestScore.score}, good=${bestScore.goodWordCount}, meanConf=${bestScore.meanConfidence}, total=${totalElapsedMs}ms)`,
       );
 
-      const ocrScale = chosenPrep.scale;
-      const mappedWords: OcrWord[] = chosenResponse.words.map((w) => ({
+      const ocrScale = bestCandidate.scale;
+      const mappedWords: OcrWord[] = bestResponse.words.map((w) => ({
         text: w.text,
         confidence: w.confidence,
         bbox: {
@@ -1574,7 +1650,12 @@ class DrawSearchOverlay {
       this.extractedTextArea.disabled = false;
 
       if (this.ocrTimingText) {
-        this.ocrTimingText.textContent = `${chosenResponse.durationMs}ms`;
+        this.ocrTimingText.textContent = `${totalElapsedMs}ms (${bestCandidate.id})`;
+      }
+
+      if (this.lowConfHintEl) {
+        const showHint = isLowConfidenceOcrResult(bestScore);
+        this.lowConfHintEl.classList.toggle('hidden', !showHint);
       }
 
       if (rawText.length > 0) {
@@ -1780,12 +1861,17 @@ class DrawSearchOverlay {
 
   private handleImageDestinationClick = async (
     destinationId: ActionDestinationId,
+    questionOverride?: string,
   ): Promise<void> => {
     if (!this.selectionState.active) {
       return;
     }
 
     const clickAtMs = Date.now();
+    const questionText =
+      questionOverride !== undefined
+        ? questionOverride
+        : (this.questionInput?.value ?? '');
 
     try {
       // Must copy PNG to clipboard synchronously inside click handler
@@ -1805,7 +1891,7 @@ class DrawSearchOverlay {
         target: 'background',
         type: 'DRAWSEARCH_IMAGE_DESTINATION',
         destination: destinationId,
-        question: this.questionInput?.value ?? '',
+        question: questionText,
         dataUrl,
         clickAtMs,
         clipboardMs,
@@ -2390,6 +2476,33 @@ class DrawSearchOverlay {
     })();
   };
 
+  private handleReadWithAi = async (): Promise<void> => {
+    if (!this.selectionState.active) {
+      return;
+    }
+    if (this.panelMode !== 'image') {
+      this.enterImageMode();
+    }
+    if (this.questionInput) {
+      this.questionInput.value = READ_WITH_AI_PROMPT;
+    }
+    await this.handleImageDestinationClick(
+      this.defaultAiDestination,
+      READ_WITH_AI_PROMPT,
+    );
+  };
+
+  private onReadWithAiClick = (): void => {
+    void this.handleReadWithAi();
+  };
+
+  private onTryReadWithAiClick = (): void => {
+    void this.handleReadWithAi();
+  };
+
+  private onReadWithAiHover = (): void =>
+    this.setDisclosureDestination(this.defaultAiDestination);
+
   private onSelectTextClick = (): void => {
     void this.executeOcrForSelection();
   };
@@ -2453,6 +2566,8 @@ class DrawSearchOverlay {
     this.qrOpenBtn?.addEventListener('click', this.onQrOpenClick);
 
     this.selectTextBtn?.addEventListener('click', this.onSelectTextClick);
+    this.readWithAiBtn?.addEventListener('click', this.onReadWithAiClick);
+    this.tryReadWithAiBtn?.addEventListener('click', this.onTryReadWithAiClick);
     this.copyBtn?.addEventListener('click', this.onCopyClick);
     this.copyMarkdownBtn?.addEventListener('click', this.onCopyMarkdownClick);
     this.explainErrorBtn?.addEventListener('click', this.onExplainErrorClick);
@@ -2471,6 +2586,10 @@ class DrawSearchOverlay {
     this.chatgptBtn?.addEventListener('mouseenter', this.onChatgptHover);
     this.chatgptBtn?.addEventListener('focus', this.onChatgptHover);
     this.chatgptBtn?.addEventListener('mouseleave', this.onActionLeave);
+
+    this.readWithAiBtn?.addEventListener('mouseenter', this.onReadWithAiHover);
+    this.readWithAiBtn?.addEventListener('focus', this.onReadWithAiHover);
+    this.readWithAiBtn?.addEventListener('mouseleave', this.onActionLeave);
 
     this.explainErrorBtn?.addEventListener(
       'mouseenter',
@@ -2519,6 +2638,11 @@ class DrawSearchOverlay {
     this.qrOpenBtn?.removeEventListener('click', this.onQrOpenClick);
 
     this.selectTextBtn?.removeEventListener('click', this.onSelectTextClick);
+    this.readWithAiBtn?.removeEventListener('click', this.onReadWithAiClick);
+    this.tryReadWithAiBtn?.removeEventListener(
+      'click',
+      this.onTryReadWithAiClick,
+    );
     this.copyBtn?.removeEventListener('click', this.onCopyClick);
     this.copyMarkdownBtn?.removeEventListener(
       'click',
@@ -2543,6 +2667,10 @@ class DrawSearchOverlay {
     this.chatgptBtn?.removeEventListener('mouseenter', this.onChatgptHover);
     this.chatgptBtn?.removeEventListener('focus', this.onChatgptHover);
     this.chatgptBtn?.removeEventListener('mouseleave', this.onActionLeave);
+
+    this.readWithAiBtn?.removeEventListener('mouseenter', this.onReadWithAiHover);
+    this.readWithAiBtn?.removeEventListener('focus', this.onReadWithAiHover);
+    this.readWithAiBtn?.removeEventListener('mouseleave', this.onActionLeave);
 
     this.explainErrorBtn?.removeEventListener(
       'mouseenter',

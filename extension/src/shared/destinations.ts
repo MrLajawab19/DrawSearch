@@ -22,6 +22,8 @@ export const DEFAULT_AI_DESTINATION: AiDestinationId = 'claude';
 export const MAX_PREFILL_ENCODED_LENGTH = 1800;
 export const IMAGE_COPIED_PASTE_MESSAGE = 'Image copied. Press Ctrl+V in the chat box.';
 export const IMAGE_MODE_CLOSE_DELAY_MS = 2000;
+export const READ_WITH_AI_PROMPT =
+  'Transcribe all text in this image exactly, line by line, keeping the original order. Output only the text.';
 
 export const DESTINATION_URLS = {
   googleSearchTemplate: 'https://www.google.com/search?q={text}',
