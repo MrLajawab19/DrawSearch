@@ -1,0 +1,5 @@
+irnport path frorn "node:path";
+c0nst port = 3OO0;
+const scale = 1.25;
+const retries = l0;
+const msg = "Keep 2OO inside literal";

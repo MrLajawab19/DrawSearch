@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest';
+import {
+  checkBrackets,
+  cleanText,
+  detectCode,
+  fixIndentation,
+  fixLookalikes,
+  guessLanguage,
+  normalizeQuotes,
+  stripLineNumbers,
+  stripPrompts,
+} from './codeClean';
+
+describe('codeClean: detectCode (FR-COD-1)', () => {
+  it('detects TypeScript/JavaScript code with high confidence', () => {
+    const code = [
+      'export function sum(a: number, b: number): number {',
+      '  const total = a + b;',
+      '  return total;',
+      '}',
+    ].join('\n');
+    const res = detectCode(code);
+    expect(res.isCode).toBe(true);
+    expect(res.confidence).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('errs on the side of NOT treating prose paragraphs as code', () => {
+    const prose = [
+      'The browser extension architecture isolates the overlay UI inside a Shadow DOM.',
+      'This ensures host website stylesheets cannot interfere with the dialog layout.',
+      'When you select a paragraph of text, OCR reads the words and preserves formatting.',
+    ].join('\n');
+    const res = detectCode(prose);
+    expect(res.isCode).toBe(false);
+  });
+});
+
+describe('codeClean: stripLineNumbers (FR-COD-6)', () => {
+  it('removes increasing line number columns while keeping code indentation', () => {
+    const input = [
+      '1 function greet(name) {',
+      '2   const msg = "hi";',
+      '3   return msg;',
+      '4 }',
+    ].join('\n');
+    expect(stripLineNumbers(input)).toBe(
+      ['function greet(name) {', '  const msg = "hi";', '  return msg;', '}'].join(
+        '\n',
+      ),
+    );
+  });
+
+  it('leaves non-sequential numbers untouched', () => {
+    const input = ['100 apples', '20 oranges', '500 bananas'].join('\n');
+    expect(stripLineNumbers(input)).toBe(input);
+  });
+});
+
+describe('codeClean: stripPrompts (FR-COD-6)', () => {
+  it('strips "$ ", "> ", ">>> ", and "PS C:\\...>" prefixes', () => {
+    const input = [
+      '$ npm install',
+      '> console.log(1)',
+      '>>> print("hi")',
+      'PS C:\\Users\\dev\\repo> git status',
+    ].join('\n');
+    expect(stripPrompts(input)).toBe(
+      ['npm install', 'console.log(1)', 'print("hi")', 'git status'].join('\n'),
+    );
+  });
+});
+
+describe('codeClean: normalizeQuotes (FR-COD-3)', () => {
+  it('replaces smart double and single quotes with straight quotes', () => {
+    expect(normalizeQuotes('const msg = \u201Chello\u201D; const c = \u2018a\u2019;')).toBe(
+      'const msg = "hello"; const c = \'a\';',
+    );
+  });
+});
+
+describe('codeClean: fixIndentation (FR-COD-2)', () => {
+  it('snaps drifted 4-space indentation while keeping nesting', () => {
+    const input = [
+      'def run():',
+      '   x = 1',
+      '       if x > 0:',
+      '           return x',
+    ].join('\n');
+    expect(fixIndentation(input)).toBe(
+      ['def run():', '    x = 1', '        if x > 0:', '            return x'].join(
+        '\n',
+      ),
+    );
+  });
+
+  it('detects 2-space indentation when code uses 2-space unit', () => {
+    const input = [
+      'function a() {',
+      '  if (true) {',
+      '   return 1;',
+      '  }',
+      '}',
+    ].join('\n');
+    expect(fixIndentation(input)).toBe(
+      ['function a() {', '  if (true) {', '    return 1;', '  }', '}'].join('\n'),
+    );
+  });
+});
+
+describe('codeClean: fixLookalikes (FR-COD-3)', () => {
+  it('repairs 0/O, 1/l/I in numeric literals and rn/m in keywords without touching string literals', () => {
+    const input = [
+      'irnport fs frorn "fs";',
+      'c0nst limit = 2OO;',
+      'const ratio = 3.l4;',
+      'const label = "2OO items frorn irnport";',
+    ].join('\n');
+
+    const res = fixLookalikes(input);
+    expect(res.text).toBe(
+      [
+        'import fs from "fs";',
+        'const limit = 200;',
+        'const ratio = 3.14;',
+        // "2OO" inside string literal stays untouched; "frorn"/"irnport" are known keywords
+        'const label = "2OO items from import";',
+      ].join('\n'),
+    );
+    expect(res.changes.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('codeClean: checkBrackets (FR-COD-5)', () => {
+  it('returns empty array for balanced code and ignores brackets inside strings', () => {
+    const valid = 'function f() { const s = "(unclosed"; return [1, 2]; }';
+    expect(checkBrackets(valid)).toEqual([]);
+  });
+
+  it('reports unbalanced brackets and unclosed quotes with line numbers', () => {
+    const broken = ['function test() {', '  const x = [1, 2;', '  const s = "abc;', '}'].join('\n');
+    const warnings = checkBrackets(broken);
+    expect(warnings.some((w) => w.includes('Line 2'))).toBe(true);
+    expect(warnings.some((w) => w.includes('Line 3'))).toBe(true);
+  });
+});
+
+describe('codeClean: guessLanguage (FR-COD-4)', () => {
+  it('identifies supported languages and returns unknown when unsure', () => {
+    expect(guessLanguage('def hello():\n    print("hi")')).toBe('python');
+    expect(guessLanguage('const fn = (x: number): string => String(x);')).toBe('typescript');
+    expect(guessLanguage('const fn = (x) => { console.log(x); };')).toBe('javascript');
+    expect(guessLanguage('public class App { public static void main(String[] a) {} }')).toBe('java');
+    expect(guessLanguage('#include <iostream>\nint main() { std::cout << 1; }')).toBe('cpp');
+    expect(guessLanguage('<div class="box"><span>Hi</span></div>')).toBe('html');
+    expect(guessLanguage('SELECT id, name FROM users WHERE active = 1;')).toBe('sql');
+    expect(guessLanguage('{\n  "name": "drawsearch",\n  "version": "0.1.0"\n}')).toBe('json');
+    expect(guessLanguage('#!/bin/bash\necho "ok"')).toBe('shell');
+    expect(guessLanguage('Just some random notes with no syntax.')).toBe('unknown');
+  });
+});
+
+describe('codeClean: cleanText integration', () => {
+  it('does not modify prose paragraphs', () => {
+    const prose = 'This is an ordinary sentence with curly quotes like \u201Chello\u201D.';
+    const res = cleanText(prose);
+    expect(res.cleaned).toBe(prose);
+    expect(res.changes).toEqual([]);
+    expect(res.language).toBe('unknown');
+  });
+});

@@ -1,0 +1,4 @@
+1 function add(a, b) {
+2   const sum = a + b;
+3   return sum;
+4 }

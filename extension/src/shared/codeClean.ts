@@ -1,0 +1,891 @@
+/**
+ * Code-aware OCR cleanup, language guessing, and bracket checking.
+ *
+ * Implements:
+ * - FR-COD-1: Score-based code detection (erring on the side of prose).
+ * - FR-COD-2: Indentation detection (2 or 4 spaces) and relative nesting preservation.
+ * - FR-COD-3: Smart quote normalization and context-aware lookalike repair.
+ * - FR-COD-4: Programming language heuristic detection.
+ * - FR-COD-5: Unbalanced bracket and quote warnings.
+ * - FR-COD-6: Sequential line number and shell/REPL prompt stripping.
+ */
+
+export interface DetectCodeResult {
+  isCode: boolean;
+  confidence: number;
+}
+
+export interface CodeChange {
+  step: 'line-numbers' | 'prompts' | 'quotes' | 'indentation' | 'lookalikes';
+  line: number;
+  description: string;
+}
+
+export interface CleanTextOptions {
+  /** Force running cleanup even if detectCode considers the input prose. */
+  forceCode?: boolean;
+}
+
+export interface CleanTextResult {
+  cleaned: string;
+  changes: CodeChange[];
+  language: string;
+  warnings: string[];
+}
+
+const CODE_KEYWORDS = new Set([
+  'function',
+  'const',
+  'let',
+  'var',
+  'return',
+  'import',
+  'export',
+  'from',
+  'async',
+  'await',
+  'class',
+  'interface',
+  'type',
+  'extends',
+  'implements',
+  'def',
+  'elif',
+  'lambda',
+  'except',
+  'finally',
+  'public',
+  'private',
+  'protected',
+  'static',
+  'void',
+  'println',
+  'printf',
+  'sizeof',
+  'struct',
+  'enum',
+  'switch',
+  'case',
+  'break',
+  'continue',
+  'throw',
+  'catch',
+  'try',
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'CREATE',
+]);
+
+/**
+ * FR-COD-1: Score-based code detector. Errs on the side of NOT treating prose as code.
+ */
+export function detectCode(text: string): DetectCodeResult {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) {
+    return { isCode: false, confidence: 0 };
+  }
+
+  let score = 0;
+  let proseSignals = 0;
+
+  const fullText = lines.join('\n');
+
+  // 1. Line-number column or shell/REPL prompts
+  if (hasSequentialLineNumbers(lines)) {
+    score += 3;
+  }
+  const promptMatches = lines.filter((l) =>
+    /^\s*(PS\s+[A-Za-z]:[^>]*>\s*|>>>\s*|\$\s+|>\s+)/.test(l),
+  ).length;
+  if (promptMatches >= 1) {
+    score += 2.5;
+  }
+
+  // 2. Strong structural syntax symbols
+  if (/[{};]/.test(fullText)) {
+    const bracesAndSemis = (fullText.match(/[{};]/g) || []).length;
+    score += Math.min(4, bracesAndSemis * 0.9);
+  }
+  if (/=>|->|::|!==|===|!=|==|&&|\|\|/.test(fullText)) {
+    score += 2.5;
+  }
+  if (/\w+\s*\([^)\n]*\)\s*[{:;]?/m.test(fullText)) {
+    score += 1.5;
+  }
+  if (/^\s*#include\b|^\s*<\/?[a-zA-Z][\w-]*(\s|>)/m.test(fullText)) {
+    score += 2.5;
+  }
+
+  // 3. Programming keywords at token boundaries
+  const tokens = fullText.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) || [];
+  let kwCount = 0;
+  for (const tok of tokens) {
+    if (CODE_KEYWORDS.has(tok)) {
+      kwCount++;
+    }
+  }
+  if (kwCount > 0) {
+    score += Math.min(4, kwCount * 1.1);
+  }
+
+  // 4. Consistent indentation across lines
+  const indentedLines = lines.filter((l) => /^( {2,}|\t+)\S/.test(l)).length;
+  if (lines.length >= 2 && indentedLines >= 1 && indentedLines < lines.length) {
+    score += 1.5;
+  }
+
+  // 5. JSON-like key/value shape
+  if (/^\s*[{[]/.test(lines[0]) && /"[^"]+"\s*:/.test(fullText)) {
+    score += 3;
+  }
+
+  // 6. Prose penalties (prevent ordinary sentences from tripping thresholds)
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const wordCount = trimmed.split(/\s+/).length;
+    const endsWithSentencePunct = /[.!?]$/.test(trimmed);
+    const hasCodePunct = /[{};=<>[\]()$`\\]/.test(trimmed);
+
+    if (wordCount >= 7 && endsWithSentencePunct && !hasCodePunct) {
+      proseSignals += 2;
+    } else if (wordCount >= 9 && !hasCodePunct) {
+      proseSignals += 1.5;
+    }
+  }
+
+  const netScore = Math.max(0, score - proseSignals);
+  const confidence = Math.min(1, Number((netScore / 6).toFixed(2)));
+  return {
+    isCode: confidence >= 0.5,
+    confidence,
+  };
+}
+
+function parseLineNumberPrefix(line: string): {
+  leadingSpaces: number;
+  num: number;
+  numEndIndex: number;
+  delimLen: number;
+  rest: string;
+} | null {
+  const match = line.match(/^(\s*)(\d{1,5})([:.|)]?\s)(.*)$/);
+  if (!match) {
+    return null;
+  }
+  const leadingSpaces = match[1].length;
+  const num = Number.parseInt(match[2], 10);
+  const numEndIndex = leadingSpaces + match[2].length;
+  const delimLen = match[3].length;
+  return {
+    leadingSpaces,
+    num,
+    numEndIndex,
+    delimLen,
+    rest: match[4],
+  };
+}
+
+function hasSequentialLineNumbers(lines: string[]): boolean {
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length < 2) {
+    return false;
+  }
+
+  const parsed: number[] = [];
+  for (const line of nonEmpty) {
+    const info = parseLineNumberPrefix(line);
+    if (info) {
+      parsed.push(info.num);
+    }
+  }
+
+  if (parsed.length < Math.ceil(nonEmpty.length * 0.6)) {
+    return false;
+  }
+
+  let increasing = 0;
+  for (let i = 1; i < parsed.length; i++) {
+    if (parsed[i] > parsed[i - 1] && parsed[i] - parsed[i - 1] <= 5) {
+      increasing++;
+    }
+  }
+  return increasing >= parsed.length - 1;
+}
+
+/**
+ * FR-COD-6: Removes leading line number column only when most lines form an increasing sequence.
+ */
+export function stripLineNumbers(text: string): string {
+  const lines = text.split(/\r?\n/);
+  if (!hasSequentialLineNumbers(lines)) {
+    return text;
+  }
+
+  // Detect right-aligned number column alignment (e.g., " 9 ..." vs "10 ...")
+  let commonNumEnd = -1;
+  let uniformNumEnd = true;
+  for (const line of lines) {
+    if (line.trim().length === 0) continue;
+    const info = parseLineNumberPrefix(line);
+    if (!info) continue;
+    if (commonNumEnd === -1) {
+      commonNumEnd = info.numEndIndex;
+    } else if (commonNumEnd !== info.numEndIndex) {
+      uniformNumEnd = false;
+    }
+  }
+
+  return lines
+    .map((line) => {
+      if (line.trim().length === 0) {
+        return line;
+      }
+      const info = parseLineNumberPrefix(line);
+      if (!info) {
+        return line;
+      }
+      // Check if right-aligned digits share a uniform column end
+      if (uniformNumEnd) {
+        const afterDigits = line.slice(info.numEndIndex);
+        const delim = afterDigits.match(/^[:.|)]?\s/);
+        if (delim) {
+          return afterDigits.slice(delim[0].length);
+        }
+      }
+      return info.rest;
+    })
+    .join('\n');
+}
+
+/**
+ * FR-COD-6: Strips leading shell and REPL prompts ("$ ", "> ", ">>> ", "PS C:\...>").
+ */
+export function stripPrompts(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const promptRegex =
+    /^\s*(?:PS\s+[A-Za-z]:[^>]*>\s*|>>>\s?|(?:\$|>)\s+)(.*)$/;
+
+  return lines
+    .map((line) => {
+      const match = line.match(promptRegex);
+      return match ? match[1] : line;
+    })
+    .join('\n');
+}
+
+/**
+ * FR-COD-3: Replaces smart curly quotes with straight ASCII quotes.
+ */
+export function normalizeQuotes(text: string): string {
+  return text
+    .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u2032]/g, "'");
+}
+
+/**
+ * FR-COD-2: Detects the indent unit (2 or 4 spaces) and snaps drifted indents
+ * to the nearest multiple while preserving relative nesting.
+ */
+export function fixIndentation(text: string): string {
+  const rawLines = text.split(/\r?\n/);
+  const nonEmptyIndents: number[] = [];
+
+  for (const line of rawLines) {
+    if (line.trim().length === 0) continue;
+    const expanded = line.replace(/^\t+/, (tabs) => '    '.repeat(tabs.length));
+    const leadingMatch = expanded.match(/^( +)/);
+    if (leadingMatch) {
+      nonEmptyIndents.push(leadingMatch[1].length);
+    }
+  }
+
+  if (nonEmptyIndents.length === 0) {
+    return text;
+  }
+
+  // Score unit=2 vs unit=4: choose 2 if any small indent (~2) or odd non-multiple-of-4 pattern favors 2
+  let fit2 = 0;
+  let fit4 = 0;
+  let hasSmallTwo = false;
+
+  for (const ind of nonEmptyIndents) {
+    if (ind === 2) hasSmallTwo = true;
+    if (ind % 2 === 0) fit2++;
+    if (ind % 4 === 0) fit4++;
+  }
+
+  const unit = hasSmallTwo || (fit4 < nonEmptyIndents.length * 0.5 && fit2 >= fit4)
+    ? 2
+    : 4;
+
+  // Map distinct positive indent values cleanly while preserving relative nesting
+  const sortedUnique = Array.from(new Set(nonEmptyIndents)).sort((a, b) => a - b);
+  const levelMap = new Map<number, number>();
+  let lastLevel = 0;
+
+  for (const ind of sortedUnique) {
+    let snappedLevel = Math.max(1, Math.round(ind / unit));
+    if (snappedLevel <= lastLevel && ind > sortedUnique[sortedUnique.indexOf(ind) - 1]) {
+      // Only bump if gap is genuinely another nesting step (>= unit - 1)
+      const prevInd = sortedUnique[sortedUnique.indexOf(ind) - 1];
+      if (ind - prevInd >= unit - 1) {
+        snappedLevel = lastLevel + 1;
+      }
+    }
+    lastLevel = snappedLevel;
+    levelMap.set(ind, snappedLevel * unit);
+  }
+
+  return rawLines
+    .map((line) => {
+      if (line.trim().length === 0) {
+        return '';
+      }
+      const expanded = line.replace(/^\t+/, (tabs) => '    '.repeat(tabs.length));
+      const match = expanded.match(/^( +)(.*)$/);
+      if (!match) {
+        return expanded;
+      }
+      const targetSpaces = levelMap.get(match[1].length) ?? match[1].length;
+      return ' '.repeat(targetSpaces) + match[2];
+    })
+    .join('\n');
+}
+
+const KEYWORD_LOOKALIKE_MAP: Record<string, string> = {
+  irnport: 'import',
+  '1mport': 'import',
+  frorn: 'from',
+  irnplements: 'implements',
+  narnespace: 'namespace',
+  enurn: 'enum',
+  rnodule: 'module',
+  rnatch: 'match',
+  rnethod: 'method',
+  c0nst: 'const',
+  '1et': 'let',
+  funct10n: 'function',
+  funct1on: 'function',
+  function0: 'function',
+  retum: 'return',
+  re1urn: 'return',
+  f0r: 'for',
+  wh1le: 'while',
+  '1f': 'if',
+  e1se: 'else',
+  fa1se: 'false',
+  nu11: 'null',
+  v0id: 'void',
+  str1ng: 'string',
+  pr1nt: 'print',
+  c1ass: 'class',
+  pub1ic: 'public',
+  pr1vate: 'private',
+  stat1c: 'static',
+  awa1t: 'await',
+  b00lean: 'boolean',
+  err0r: 'error',
+};
+
+/**
+ * Checks whether replacing O->0 and l/I->1 turns a token into a valid numeric literal.
+ */
+function tryFixNumericToken(token: string): string | null {
+  // Handle hex prefix Ox... -> 0x...
+  if (/^[0O]x[0-9A-Fa-fIlO]+$/.test(token) && /[OIl]/.test(token)) {
+    const fixedHex =
+      '0x' +
+      token
+        .slice(2)
+        .replace(/O/g, '0')
+        .replace(/[Il]/g, '1');
+    if (fixedHex !== token && /^0x[0-9a-fA-F]+$/.test(fixedHex)) {
+      return fixedHex;
+    }
+  }
+
+  // Must contain at least one actual digit (0-9) and only digits/O/I/l/dot,
+  // preventing random identifiers like "O" or "Il" from being converted blindly.
+  if (!/\d/.test(token)) {
+    return null;
+  }
+  if (!/^[0-9OIl]+(?:\.[0-9OIl]+)?$/.test(token)) {
+    return null;
+  }
+  if (!/[OIl]/.test(token)) {
+    return null;
+  }
+
+  // Avoid touching clear version/suffix identifiers like "v1" (blocked above) or "1l" if ambiguous?
+  // Wait: "1l" in C long literal? Usually OCR "l00" or "2OO" or "3.l4". Keeping general mixed-digit tokens:
+  const fixed = token.replace(/O/g, '0').replace(/[Il]/g, '1');
+  if (fixed !== token && /^\d+(?:\.\d+)?$/.test(fixed)) {
+    return fixed;
+  }
+  return null;
+}
+
+export interface LookalikeResult {
+  text: string;
+  changes: CodeChange[];
+}
+
+/**
+ * FR-COD-3: Context-aware OCR lookalike repair inside code only.
+ * Repairs 0/O and 1/l/I inside numbers/assignments and rn->m / 0/1 inside known keywords.
+ * Never mutates inside string literals unless a token repairs to a known keyword.
+ */
+export function fixLookalikes(text: string): LookalikeResult {
+  const lines = text.split(/\r?\n/);
+  const changes: CodeChange[] = [];
+  const updatedLines: string[] = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const lineNumber = lineIdx + 1;
+    let out = '';
+    let i = 0;
+    let quoteChar: string | null = null;
+
+    while (i < line.length) {
+      const ch = line[i];
+
+      // Track string literal state
+      if (quoteChar) {
+        if (ch === '\\' && i + 1 < line.length) {
+          out += ch + line[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === quoteChar) {
+          quoteChar = null;
+          out += ch;
+          i++;
+          continue;
+        }
+
+        // Inside string literal: NEVER modify unless an exact token repairs to a known keyword
+        if (/[A-Za-z0-9_]/.test(ch)) {
+          let j = i + 1;
+          while (j < line.length && /[A-Za-z0-9_]/.test(line[j])) {
+            j++;
+          }
+          const tok = line.slice(i, j);
+          const kw = KEYWORD_LOOKALIKE_MAP[tok];
+          if (kw) {
+            changes.push({
+              step: 'lookalikes',
+              line: lineNumber,
+              description: `Replaced "${tok}" with keyword "${kw}"`,
+            });
+            out += kw;
+          } else {
+            out += tok;
+          }
+          i = j;
+          continue;
+        }
+
+        out += ch;
+        i++;
+        continue;
+      }
+
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quoteChar = ch;
+        out += ch;
+        i++;
+        continue;
+      }
+
+      // Skip single-line // or # comments outside strings
+      if (
+        (ch === '/' && line[i + 1] === '/') ||
+        (ch === '#' && (i === 0 || /\s/.test(line[i - 1])))
+      ) {
+        out += line.slice(i);
+        break;
+      }
+
+      // Token outside string literal
+      if (/[A-Za-z0-9_]/.test(ch)) {
+        let j = i + 1;
+        while (j < line.length && /[A-Za-z0-9_.]/.test(line[j])) {
+          // Stop before trailing dot at end of expression
+          if (
+            line[j] === '.' &&
+            (j + 1 >= line.length || !/[A-Za-z0-9_]/.test(line[j + 1]))
+          ) {
+            break;
+          }
+          j++;
+        }
+        const tok = line.slice(i, j);
+
+        const kw = KEYWORD_LOOKALIKE_MAP[tok];
+        if (kw) {
+          changes.push({
+            step: 'lookalikes',
+            line: lineNumber,
+            description: `Replaced "${tok}" with "${kw}"`,
+          });
+          out += kw;
+          i = j;
+          continue;
+        }
+
+        const fixedNum = tryFixNumericToken(tok);
+        if (fixedNum) {
+          changes.push({
+            step: 'lookalikes',
+            line: lineNumber,
+            description: `Fixed numeric lookalike "${tok}" -> "${fixedNum}"`,
+          });
+          out += fixedNum;
+          i = j;
+          continue;
+        }
+
+        // Handle clear standalone O -> 0 or l -> 1 in value positions (e.g. "= O;", "[O]", "return O;")
+        if (tok === 'O' || tok === 'l') {
+          const prevNonSpace = out.trimEnd().slice(-1);
+          const restTrimmed = line.slice(j).trimStart();
+          const nextNonSpace = restTrimmed[0] ?? '';
+          const precededByValueCtx =
+            prevNonSpace === '=' ||
+            prevNonSpace === '[' ||
+            prevNonSpace === ',' ||
+            /\b(?:return|case)\s+$/.test(out);
+          const followedByDelim =
+            nextNonSpace === ';' ||
+            nextNonSpace === ']' ||
+            nextNonSpace === ',' ||
+            nextNonSpace === ')' ||
+            nextNonSpace === '';
+
+          if (precededByValueCtx && followedByDelim) {
+            const replacement = tok === 'O' ? '0' : '1';
+            changes.push({
+              step: 'lookalikes',
+              line: lineNumber,
+              description: `Fixed standalone "${tok}" -> "${replacement}"`,
+            });
+            out += replacement;
+            i = j;
+            continue;
+          }
+        }
+
+        out += tok;
+        i = j;
+        continue;
+      }
+
+      out += ch;
+      i++;
+    }
+
+    updatedLines.push(out);
+  }
+
+  return {
+    text: updatedLines.join('\n'),
+    changes,
+  };
+}
+
+/**
+ * FR-COD-5: Checks for unbalanced brackets ((), [], {}) and unclosed quotes.
+ */
+export function checkBrackets(text: string): string[] {
+  const warnings: string[] = [];
+  const lines = text.split(/\r?\n/);
+  const stack: Array<{ char: string; expected: string; line: number }> = [];
+  const pairs: Record<string, string> = {
+    '(': ')',
+    '[': ']',
+    '{': '}',
+  };
+  const closers: Record<string, string> = {
+    ')': '(',
+    ']': '[',
+    '}': '{',
+  };
+
+  let inTemplateLiteral = false;
+  let templateStartLine = 0;
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const lineNum = lineIdx + 1;
+    let quoteChar: '"' | "'" | null = null;
+    let quoteStartLine = lineNum;
+
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+
+      if (quoteChar) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === quoteChar) {
+          quoteChar = null;
+        }
+        continue;
+      }
+
+      if (inTemplateLiteral) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '`') {
+          inTemplateLiteral = false;
+        }
+        continue;
+      }
+
+      if (ch === '"' || ch === "'") {
+        quoteChar = ch;
+        quoteStartLine = lineNum;
+        continue;
+      }
+
+      if (ch === '`') {
+        inTemplateLiteral = true;
+        templateStartLine = lineNum;
+        continue;
+      }
+
+      // Skip line comments
+      if (
+        (ch === '/' && line[i + 1] === '/') ||
+        (ch === '#' && (i === 0 || /\s/.test(line[i - 1])))
+      ) {
+        break;
+      }
+
+      if (ch in pairs) {
+        stack.push({ char: ch, expected: pairs[ch], line: lineNum });
+      } else if (ch in closers) {
+        const hasMatchingOpener = stack.some((item) => item.expected === ch);
+        if (!hasMatchingOpener) {
+          warnings.push(`Line ${lineNum}: unexpected '${ch}'`);
+        } else {
+          while (stack.length > 0 && stack[stack.length - 1].expected !== ch) {
+            const unclosed = stack.pop()!;
+            warnings.push(`Line ${unclosed.line}: unclosed '${unclosed.char}'`);
+          }
+          stack.pop();
+        }
+      }
+    }
+
+    if (quoteChar) {
+      warnings.push(`Line ${quoteStartLine}: unclosed quote ${quoteChar}`);
+    }
+  }
+
+  if (inTemplateLiteral) {
+    warnings.push(`Line ${templateStartLine}: unclosed template literal \``);
+  }
+
+  for (const unclosed of stack) {
+    warnings.push(`Line ${unclosed.line}: unclosed '${unclosed.char}'`);
+  }
+
+  return warnings;
+}
+
+/**
+ * FR-COD-4: Heuristic language classifier for detected code.
+ * Supports: python, typescript, javascript, java, cpp, c, html, sql, json, shell, unknown.
+ */
+export function guessLanguage(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return 'unknown';
+  }
+
+  // JSON
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      JSON.parse(trimmed);
+      return 'json';
+    } catch {
+      if (/^\s*[{[]\s*\n?\s*"[^"]+"\s*:/.test(trimmed)) {
+        return 'json';
+      }
+    }
+  }
+
+  // HTML
+  if (
+    /<!DOCTYPE\s+html/i.test(trimmed) ||
+    /<(html|div|span|body|head|script|style|button|input)\b[^>]*>/i.test(trimmed)
+  ) {
+    return 'html';
+  }
+
+  // SQL
+  if (
+    /\b(SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return 'sql';
+  }
+
+  // C / C++
+  if (/#include\s*<[^>]+>|#include\s*"[^"]+"/.test(trimmed)) {
+    if (/\b(std::|cout|cin|vector|namespace|nullptr)\b/.test(trimmed)) {
+      return 'cpp';
+    }
+    return 'c';
+  }
+  if (/\b(std::\w+|cout\s*<<)\b/.test(trimmed)) {
+    return 'cpp';
+  }
+  if (/\bprintf\s*\(/.test(trimmed) && /\bint\s+main\s*\(/.test(trimmed)) {
+    return 'c';
+  }
+
+  // Java
+  if (
+    /\bpublic\s+class\s+\w+/.test(trimmed) ||
+    /\bSystem\.out\.println\b/.test(trimmed) ||
+    /\bimport\s+java\./.test(trimmed) ||
+    /\bpublic\s+static\s+void\s+main\b/.test(trimmed)
+  ) {
+    return 'java';
+  }
+
+  // Python
+  if (
+    /\bdef\s+\w+\s*\([^)]*\)\s*:/.test(trimmed) ||
+    /\belif\b.*:/.test(trimmed) ||
+    /\bexcept\b.*:/.test(trimmed) ||
+    /^\s*from\s+[\w.]+\s+import\s+/m.test(trimmed) ||
+    /\bself\.\w+/.test(trimmed) ||
+    /\bprint\s*\(/.test(trimmed)
+  ) {
+    if (!/;\s*$/m.test(trimmed) && !/\bfunction\s+\w+\s*\(/.test(trimmed)) {
+      return 'python';
+    }
+  }
+
+  // TypeScript vs JavaScript
+  if (
+    /\binterface\s+\w+\s*\{/.test(trimmed) ||
+    /:\s*(?:string|number|boolean|unknown|never|void)\b/.test(trimmed) ||
+    /\btype\s+\w+\s*=/.test(trimmed)
+  ) {
+    return 'typescript';
+  }
+  if (
+    /\b(const|let|var)\s+\w+\s*=/.test(trimmed) ||
+    /\bfunction\s+\w+\s*\(/.test(trimmed) ||
+    /=>/.test(trimmed) ||
+    /\bconsole\.log\s*\(/.test(trimmed) ||
+    /\bimport\s+.*\s+from\s+['"]/.test(trimmed)
+  ) {
+    return 'javascript';
+  }
+
+  // Shell / Bash
+  if (
+    /^#!\/bin\/(?:ba)?sh\b/.test(trimmed) ||
+    /^\s*(?:PS\s+[A-Za-z]:[^>]*>|\$)\s+/m.test(trimmed) ||
+    /^\s*(?:npm|npx|pip|git|curl|docker|sudo|echo|export)\s+/m.test(trimmed)
+  ) {
+    return 'shell';
+  }
+
+  return 'unknown';
+}
+
+/**
+ * Runs the cleanup pipeline in order, recording changes, language, and warnings.
+ * Never mutates prose paragraphs unless options.forceCode is true.
+ */
+export function cleanText(
+  text: string,
+  options: CleanTextOptions = {},
+): CleanTextResult {
+  const detection = detectCode(text);
+  if (!detection.isCode && !options.forceCode) {
+    return {
+      cleaned: text,
+      changes: [],
+      language: 'unknown',
+      warnings: [],
+    };
+  }
+
+  const changes: CodeChange[] = [];
+  let current = text;
+
+  const afterLineNumbers = stripLineNumbers(current);
+  if (afterLineNumbers !== current) {
+    changes.push({
+      step: 'line-numbers',
+      line: 1,
+      description: 'Stripped sequential line numbers',
+    });
+    current = afterLineNumbers;
+  }
+
+  const afterPrompts = stripPrompts(current);
+  if (afterPrompts !== current) {
+    changes.push({
+      step: 'prompts',
+      line: 1,
+      description: 'Stripped shell/REPL prompt prefixes',
+    });
+    current = afterPrompts;
+  }
+
+  const afterQuotes = normalizeQuotes(current);
+  if (afterQuotes !== current) {
+    changes.push({
+      step: 'quotes',
+      line: 1,
+      description: 'Normalized smart quotes to straight quotes',
+    });
+    current = afterQuotes;
+  }
+
+  const afterIndent = fixIndentation(current);
+  if (afterIndent !== current) {
+    changes.push({
+      step: 'indentation',
+      line: 1,
+      description: 'Snapped indentation to consistent spacing',
+    });
+    current = afterIndent;
+  }
+
+  const lookalikeRes = fixLookalikes(current);
+  if (lookalikeRes.text !== current) {
+    changes.push(...lookalikeRes.changes);
+    current = lookalikeRes.text;
+  }
+
+  const warnings = checkBrackets(current);
+  const language = guessLanguage(current);
+
+  return {
+    cleaned: current,
+    changes,
+    language,
+    warnings,
+  };
+}

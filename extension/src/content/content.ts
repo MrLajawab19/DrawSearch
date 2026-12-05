@@ -1,4 +1,10 @@
 import {
+  cleanText,
+  detectCode,
+  guessLanguage,
+  type CleanTextResult,
+} from '../shared/codeClean';
+import {
   buildAiDestinationLink,
   buildGoogleSearchUrl,
   DEFAULT_AI_DESTINATION,
@@ -6,6 +12,11 @@ import {
   type ActionDestinationId,
   type AiDestinationId,
 } from '../shared/destinations';
+import {
+  buildExplainErrorPrompt,
+  detectError,
+  type DetectErrorResult,
+} from '../shared/errorDetect';
 import {
   autoClosePolygon,
   computeBoundingBox,
@@ -55,13 +66,22 @@ class DrawSearchOverlay {
   private cropPreviewCanvas: HTMLCanvasElement | null = null;
   private ocrStatusText: HTMLDivElement | null = null;
   private ocrTimingText: HTMLDivElement | null = null;
+  private codeControlsRow: HTMLDivElement | null = null;
+  private codeBadgeEl: HTMLSpanElement | null = null;
+  private codeChangesEl: HTMLSpanElement | null = null;
+  private cleanupToggle: HTMLInputElement | null = null;
+  private showOriginalBtn: HTMLButtonElement | null = null;
+  private bracketWarningEl: HTMLDivElement | null = null;
   private extractedTextArea: HTMLTextAreaElement | null = null;
   private questionInput: HTMLInputElement | null = null;
   private copyBtn: HTMLButtonElement | null = null;
   private copyBtnText: HTMLSpanElement | null = null;
+  private copyMarkdownBtn: HTMLButtonElement | null = null;
+  private copyMarkdownBtnText: HTMLSpanElement | null = null;
   private googleBtn: HTMLButtonElement | null = null;
   private claudeBtn: HTMLButtonElement | null = null;
   private chatgptBtn: HTMLButtonElement | null = null;
+  private explainErrorBtn: HTMLButtonElement | null = null;
   private copyImageBtn: HTMLButtonElement | null = null;
   private copyImageBtnText: HTMLSpanElement | null = null;
   private disclosureDestinationEl: HTMLElement | null = null;
@@ -72,6 +92,15 @@ class DrawSearchOverlay {
   private currentPoints: Point[] = [];
   private animFrameId: number | null = null;
   private activeOcrSessionId = 0;
+
+  private rawOcrText = '';
+  private latestCleanResult: CleanTextResult | null = null;
+  private detectedLanguage = 'unknown';
+  private detectedError: DetectErrorResult = {
+    isError: false,
+    kind: null,
+    headline: null,
+  };
 
   private selectionState: SelectionState = this.createEmptySelection();
 
@@ -129,6 +158,20 @@ class DrawSearchOverlay {
             </div>
           </div>
         </div>
+        <div id="code-controls-row" class="code-controls-row hidden">
+          <div class="code-meta-left">
+            <span id="code-badge" class="code-badge hidden">Code detected</span>
+            <span id="code-changes-count" class="code-changes-count"></span>
+          </div>
+          <div class="code-meta-right">
+            <label class="cleanup-toggle-label">
+              <input id="cleanup-toggle" type="checkbox" />
+              <span>Clean up code</span>
+            </label>
+            <button id="show-original-btn" class="link-btn hidden" type="button">Show original</button>
+          </div>
+        </div>
+        <div id="bracket-warning" class="bracket-warning hidden"></div>
         <div class="panel-body">
           <textarea
             id="extracted-text-area"
@@ -149,6 +192,10 @@ class DrawSearchOverlay {
           <button id="copy-btn" class="action-btn primary" type="button" title="Copy text (Enter or Ctrl+C)">
             <span id="copy-btn-text">Copy</span>
           </button>
+          <button id="copy-markdown-btn" class="action-btn" type="button" title="Copy as fenced Markdown code block">
+            <span id="copy-markdown-btn-text">Copy Markdown</span>
+          </button>
+          <button id="explain-error-btn" class="action-btn explain-highlight hidden" type="button">Explain error</button>
           <button id="google-btn" class="action-btn" type="button" data-dest="google">Search Google</button>
           <button id="claude-btn" class="action-btn" type="button" data-dest="claude">Ask Claude</button>
           <button id="chatgpt-btn" class="action-btn" type="button" data-dest="chatgpt">Ask ChatGPT</button>
@@ -188,6 +235,24 @@ class DrawSearchOverlay {
     this.ocrTimingText = shadow.getElementById(
       'ocr-timing-text',
     ) as HTMLDivElement | null;
+    this.codeControlsRow = shadow.getElementById(
+      'code-controls-row',
+    ) as HTMLDivElement | null;
+    this.codeBadgeEl = shadow.getElementById(
+      'code-badge',
+    ) as HTMLSpanElement | null;
+    this.codeChangesEl = shadow.getElementById(
+      'code-changes-count',
+    ) as HTMLSpanElement | null;
+    this.cleanupToggle = shadow.getElementById(
+      'cleanup-toggle',
+    ) as HTMLInputElement | null;
+    this.showOriginalBtn = shadow.getElementById(
+      'show-original-btn',
+    ) as HTMLButtonElement | null;
+    this.bracketWarningEl = shadow.getElementById(
+      'bracket-warning',
+    ) as HTMLDivElement | null;
     this.extractedTextArea = shadow.getElementById(
       'extracted-text-area',
     ) as HTMLTextAreaElement | null;
@@ -200,6 +265,15 @@ class DrawSearchOverlay {
     this.copyBtnText = shadow.getElementById(
       'copy-btn-text',
     ) as HTMLSpanElement | null;
+    this.copyMarkdownBtn = shadow.getElementById(
+      'copy-markdown-btn',
+    ) as HTMLButtonElement | null;
+    this.copyMarkdownBtnText = shadow.getElementById(
+      'copy-markdown-btn-text',
+    ) as HTMLSpanElement | null;
+    this.explainErrorBtn = shadow.getElementById(
+      'explain-error-btn',
+    ) as HTMLButtonElement | null;
     this.googleBtn = shadow.getElementById(
       'google-btn',
     ) as HTMLButtonElement | null;
@@ -270,10 +344,19 @@ class DrawSearchOverlay {
     this.cropPreviewCanvas = null;
     this.ocrStatusText = null;
     this.ocrTimingText = null;
+    this.codeControlsRow = null;
+    this.codeBadgeEl = null;
+    this.codeChangesEl = null;
+    this.cleanupToggle = null;
+    this.showOriginalBtn = null;
+    this.bracketWarningEl = null;
     this.extractedTextArea = null;
     this.questionInput = null;
     this.copyBtn = null;
     this.copyBtnText = null;
+    this.copyMarkdownBtn = null;
+    this.copyMarkdownBtnText = null;
+    this.explainErrorBtn = null;
     this.googleBtn = null;
     this.claudeBtn = null;
     this.chatgptBtn = null;
@@ -285,10 +368,6 @@ class DrawSearchOverlay {
     this.currentPoints = [];
   }
 
-  /**
-   * FR-CAP-3: Computes actual CSS-to-physical-image ratios directly from captured bitmap
-   * dimensions and overlay layout size so both devicePixelRatio and browser zoom align 1:1.
-   */
   private getImageScaleRatios(): { scaleX: number; scaleY: number } {
     const dpr = window.devicePixelRatio || 1;
     if (!this.captureImage || !this.selectionCanvas) {
@@ -343,6 +422,10 @@ class DrawSearchOverlay {
   private clearSelection(): void {
     this.activeOcrSessionId++;
     this.selectionState = this.createEmptySelection();
+    this.rawOcrText = '';
+    this.latestCleanResult = null;
+    this.detectedLanguage = 'unknown';
+    this.detectedError = { isError: false, kind: null, headline: null };
 
     if (this.ctx && this.selectionCanvas) {
       const rect = this.selectionCanvas.getBoundingClientRect();
@@ -357,6 +440,15 @@ class DrawSearchOverlay {
     if (this.resultPanel) {
       this.resultPanel.classList.add('hidden');
     }
+    if (this.codeControlsRow) {
+      this.codeControlsRow.classList.add('hidden');
+    }
+    if (this.bracketWarningEl) {
+      this.bracketWarningEl.classList.add('hidden');
+    }
+    if (this.explainErrorBtn) {
+      this.explainErrorBtn.classList.add('hidden');
+    }
     if (this.extractedTextArea) {
       this.extractedTextArea.value = '';
     }
@@ -366,9 +458,6 @@ class DrawSearchOverlay {
     this.setDisclosureDestination(DEFAULT_AI_DESTINATION);
   }
 
-  /**
-   * FR-SEL-2: Renders active freehand or rectangle preview at 60 fps.
-   */
   private renderActiveStroke(): void {
     if (!this.ctx || !this.selectionCanvas || this.currentPoints.length === 0) {
       return;
@@ -434,7 +523,6 @@ class DrawSearchOverlay {
 
     this.ctx.clearRect(0, 0, width, height);
 
-    // Dim exterior outside the drawn shape using evenodd fill
     this.ctx.save();
     this.ctx.beginPath();
     this.ctx.rect(0, 0, width, height);
@@ -447,7 +535,6 @@ class DrawSearchOverlay {
     this.ctx.fill('evenodd');
     this.ctx.restore();
 
-    // Glowing cyan outline around selected region
     this.ctx.save();
     this.ctx.strokeStyle = '#ffffff';
     this.ctx.lineWidth = 2.5;
@@ -466,9 +553,6 @@ class DrawSearchOverlay {
     this.ctx.restore();
   }
 
-  /**
-   * Draws the polygon-clipped selection onto the given canvas (transparent exterior).
-   */
   private drawMaskedSelectionToCanvas(targetCanvas: HTMLCanvasElement): boolean {
     if (
       !this.captureImage ||
@@ -540,16 +624,13 @@ class DrawSearchOverlay {
     this.drawMaskedSelectionToCanvas(this.cropPreviewCanvas);
   }
 
-  /**
-   * FR-ACB-1: Positions the result panel beside the selection, clamped within viewport.
-   */
   private positionResultPanel(cssBox: BoundingBox): void {
     if (!this.resultPanel) {
       return;
     }
 
-    const panelWidth = Math.min(420, window.innerWidth - 24);
-    const panelHeight = 320;
+    const panelWidth = Math.min(440, window.innerWidth - 24);
+    const panelHeight = 360;
     const margin = 12;
     const screenWidth = window.innerWidth;
     const screenHeight = window.innerHeight;
@@ -576,6 +657,76 @@ class DrawSearchOverlay {
     this.resultPanel.style.top = `${Math.round(y)}px`;
   }
 
+  private refreshErrorIndicator(): void {
+    const activeText = this.extractedTextArea?.value ?? '';
+    this.detectedError = detectError(activeText);
+
+    if (this.explainErrorBtn) {
+      if (this.detectedError.isError) {
+        this.explainErrorBtn.classList.remove('hidden');
+        this.explainErrorBtn.title = this.detectedError.kind
+          ? `Explain ${this.detectedError.kind}`
+          : 'Explain error';
+      } else {
+        this.explainErrorBtn.classList.add('hidden');
+      }
+    }
+  }
+
+  private updateCodeUiControls(isCodeConfident: boolean): void {
+    if (!this.codeControlsRow || !this.cleanupToggle) {
+      return;
+    }
+
+    if (!this.rawOcrText.trim()) {
+      this.codeControlsRow.classList.add('hidden');
+      this.bracketWarningEl?.classList.add('hidden');
+      return;
+    }
+
+    this.codeControlsRow.classList.remove('hidden');
+
+    if (this.codeBadgeEl) {
+      if (isCodeConfident) {
+        this.codeBadgeEl.textContent = `Code detected: ${this.detectedLanguage}`;
+        this.codeBadgeEl.classList.remove('hidden');
+      } else {
+        this.codeBadgeEl.classList.add('hidden');
+      }
+    }
+
+    const isCleanedActive = this.cleanupToggle.checked;
+    const changeCount = this.latestCleanResult?.changes.length ?? 0;
+
+    if (this.codeChangesEl) {
+      if (isCleanedActive && changeCount > 0) {
+        this.codeChangesEl.textContent = `${changeCount} fix${changeCount === 1 ? '' : 'es'}`;
+      } else if (isCleanedActive && isCodeConfident) {
+        this.codeChangesEl.textContent = '0 fixes';
+      } else {
+        this.codeChangesEl.textContent = '';
+      }
+    }
+
+    if (this.showOriginalBtn) {
+      if (isCleanedActive && this.extractedTextArea?.value !== this.rawOcrText) {
+        this.showOriginalBtn.classList.remove('hidden');
+      } else {
+        this.showOriginalBtn.classList.add('hidden');
+      }
+    }
+
+    if (this.bracketWarningEl) {
+      const warnings = this.latestCleanResult?.warnings ?? [];
+      if (isCodeConfident && warnings.length > 0) {
+        this.bracketWarningEl.textContent = `Unbalanced brackets/quotes: ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} more)` : ''}`;
+        this.bracketWarningEl.classList.remove('hidden');
+      } else {
+        this.bracketWarningEl.classList.add('hidden');
+      }
+    }
+  }
+
   private updateActionButtonsState = (): void => {
     const hasText = (this.extractedTextArea?.value.trim().length ?? 0) > 0;
     const hasQuestion = (this.questionInput?.value.trim().length ?? 0) > 0;
@@ -583,6 +734,9 @@ class DrawSearchOverlay {
 
     if (this.copyBtn) {
       this.copyBtn.disabled = !hasText;
+    }
+    if (this.copyMarkdownBtn) {
+      this.copyMarkdownBtn.disabled = !hasText;
     }
     if (this.googleBtn) {
       this.googleBtn.disabled = !hasText;
@@ -604,10 +758,6 @@ class DrawSearchOverlay {
     }
   }
 
-  /**
-   * FR-OCR-1..4, NFR-PR-1: Crops in memory, upscales small text, converts to grayscale,
-   * relays to offscreen Tesseract worker, maps words back, filters by polygon, and formats layout.
-   */
   private async executeOcrForSelection(): Promise<void> {
     if (
       !this.captureImage ||
@@ -626,6 +776,15 @@ class DrawSearchOverlay {
     this.positionResultPanel(cssBoundingBox);
     this.renderCropThumbnail();
 
+    this.rawOcrText = '';
+    this.latestCleanResult = null;
+    this.detectedLanguage = 'unknown';
+    this.detectedError = { isError: false, kind: null, headline: null };
+
+    this.codeControlsRow?.classList.add('hidden');
+    this.bracketWarningEl?.classList.add('hidden');
+    this.explainErrorBtn?.classList.add('hidden');
+
     if (this.ocrStatusText) {
       this.ocrStatusText.textContent = 'Reading text...';
     }
@@ -639,6 +798,10 @@ class DrawSearchOverlay {
     if (this.copyBtn && this.copyBtnText) {
       this.copyBtn.classList.remove('copied');
       this.copyBtnText.textContent = 'Copy';
+    }
+    if (this.copyMarkdownBtn && this.copyMarkdownBtnText) {
+      this.copyMarkdownBtn.classList.remove('copied');
+      this.copyMarkdownBtnText.textContent = 'Copy Markdown';
     }
     if (this.copyImageBtn && this.copyImageBtnText) {
       this.copyImageBtn.classList.remove('copied');
@@ -684,7 +847,6 @@ class DrawSearchOverlay {
         canvasH,
       );
 
-      // Convert crop to grayscale in memory
       const imgData = cropCtx.getImageData(0, 0, canvasW, canvasH);
       const data = imgData.data;
       for (let i = 0; i < data.length; i += 4) {
@@ -752,22 +914,43 @@ class DrawSearchOverlay {
       }));
 
       const filteredWords = filterWordsByPolygon(mappedWords, physicalPolygon);
-      const text = reconstructVisualLayout(filteredWords).trim();
+      const rawText = reconstructVisualLayout(filteredWords).trim();
 
+      this.rawOcrText = rawText;
       this.extractedTextArea.disabled = false;
-      this.extractedTextArea.value = text;
 
       if (this.ocrTimingText) {
         this.ocrTimingText.textContent = `${response.durationMs}ms`;
       }
 
-      if (text.length > 0) {
+      if (rawText.length > 0) {
+        const codeCheck = detectCode(rawText);
+        this.latestCleanResult = cleanText(rawText, {
+          forceCode: codeCheck.isCode,
+        });
+        this.detectedLanguage = codeCheck.isCode
+          ? this.latestCleanResult.language
+          : guessLanguage(rawText);
+
+        // Toggle ON by default for confident code, OFF for prose
+        if (this.cleanupToggle) {
+          this.cleanupToggle.checked = codeCheck.isCode;
+        }
+
+        this.extractedTextArea.value = codeCheck.isCode
+          ? this.latestCleanResult.cleaned
+          : rawText;
+
+        this.updateCodeUiControls(codeCheck.isCode);
+        this.refreshErrorIndicator();
+
         if (this.ocrStatusText) {
           this.ocrStatusText.textContent = `Found ${filteredWords.length} word${filteredWords.length === 1 ? '' : 's'}`;
         }
         this.extractedTextArea.focus();
         this.extractedTextArea.select();
       } else {
+        this.extractedTextArea.value = '';
         if (this.ocrStatusText) {
           this.ocrStatusText.textContent = 'No text found';
         }
@@ -793,6 +976,43 @@ class DrawSearchOverlay {
     }
   }
 
+  private onCleanupToggleChange = (): void => {
+    if (!this.cleanupToggle || !this.extractedTextArea || !this.rawOcrText) {
+      return;
+    }
+
+    const isCodeConfident = detectCode(this.rawOcrText).isCode;
+
+    if (this.cleanupToggle.checked) {
+      this.latestCleanResult = cleanText(this.rawOcrText, { forceCode: true });
+      this.detectedLanguage = this.latestCleanResult.language;
+      this.extractedTextArea.value = this.latestCleanResult.cleaned;
+    } else {
+      this.extractedTextArea.value = this.rawOcrText;
+    }
+
+    this.updateCodeUiControls(isCodeConfident);
+    this.refreshErrorIndicator();
+    this.updateActionButtonsState();
+  };
+
+  private onShowOriginalClick = (): void => {
+    if (!this.cleanupToggle || !this.extractedTextArea) {
+      return;
+    }
+    this.cleanupToggle.checked = false;
+    this.extractedTextArea.value = this.rawOcrText;
+    const isCodeConfident = detectCode(this.rawOcrText).isCode;
+    this.updateCodeUiControls(isCodeConfident);
+    this.refreshErrorIndicator();
+    this.updateActionButtonsState();
+  };
+
+  private onTextAreaInput = (): void => {
+    this.refreshErrorIndicator();
+    this.updateActionButtonsState();
+  };
+
   private async writePlainTextToClipboard(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text);
@@ -813,9 +1033,6 @@ class DrawSearchOverlay {
     }
   }
 
-  /**
-   * FR-CPY-1, FR-ACB-5: Copies plain text, shows confirmation, and closes overlay.
-   */
   private copyExtractedText = async (): Promise<void> => {
     const text = this.extractedTextArea?.value ?? '';
     if (!text) {
@@ -833,9 +1050,31 @@ class DrawSearchOverlay {
   };
 
   /**
-   * FR-CPY-3, FR-ACB-5: Copies polygon-clipped selection (transparent exterior) as image/png
-   * using navigator.clipboard.write + ClipboardItem in RAM, shows confirmation, and closes.
+   * FR-CPY-2, FR-ACB-5: Copies extracted text wrapped in a fenced Markdown code block
+   * using the detected language, shows confirmation, and closes overlay.
    */
+  private copyAsMarkdown = async (): Promise<void> => {
+    const text = this.extractedTextArea?.value ?? '';
+    if (!text) {
+      return;
+    }
+
+    const fenceLang =
+      this.detectedLanguage && this.detectedLanguage !== 'unknown'
+        ? this.detectedLanguage
+        : '';
+    const markdown = `\`\`\`${fenceLang}\n${text}\n\`\`\``;
+
+    const copied = await this.writePlainTextToClipboard(markdown);
+    if (copied && this.copyMarkdownBtn && this.copyMarkdownBtnText) {
+      this.copyMarkdownBtn.classList.add('copied');
+      this.copyMarkdownBtnText.textContent = '✓ Copied MD';
+      setTimeout(() => {
+        this.close();
+      }, 320);
+    }
+  };
+
   private copySelectionImage = async (): Promise<void> => {
     const { physicalBoundingBox } = this.selectionState;
     if (
@@ -857,7 +1096,6 @@ class DrawSearchOverlay {
     }
 
     try {
-      // Create Promise<Blob> for ClipboardItem synchronously inside user click handler
       const blobPromise = new Promise<Blob>((resolve, reject) => {
         imgCanvas.toBlob((blob) => {
           imgCanvas.width = 0;
@@ -909,9 +1147,6 @@ class DrawSearchOverlay {
     }
   }
 
-  /**
-   * FR-SRC-1, FR-ACB-5: Opens Google search in a new tab and closes overlay.
-   */
   private handleSearchGoogle = async (): Promise<void> => {
     const text = this.extractedTextArea?.value ?? '';
     const url = buildGoogleSearchUrl(text);
@@ -933,19 +1168,16 @@ class DrawSearchOverlay {
     }
   };
 
-  /**
-   * FR-AI-1, FR-AI-3, FR-ACB-5: Always copies prompt first inside click handler,
-   * opens prefill URL if under length limit or plain site with paste notice, then closes.
-   */
-  private handleAskAi = async (destinationId: AiDestinationId): Promise<void> => {
-    const text = this.extractedTextArea?.value ?? '';
-    const question = this.questionInput?.value ?? '';
+  private async sendPromptToAiDestination(
+    destinationId: AiDestinationId,
+    text: string,
+    question?: string,
+  ): Promise<void> {
     const link = buildAiDestinationLink(destinationId, text, question);
     if (!link) {
       return;
     }
 
-    // Always copy full prompt to clipboard inside the click handler first
     await this.writePlainTextToClipboard(link.prompt);
 
     try {
@@ -971,6 +1203,28 @@ class DrawSearchOverlay {
     } else {
       this.close();
     }
+  }
+
+  private handleAskAi = async (destinationId: AiDestinationId): Promise<void> => {
+    const text = this.extractedTextArea?.value ?? '';
+    const question = this.questionInput?.value ?? '';
+    await this.sendPromptToAiDestination(destinationId, text, question);
+  };
+
+  /**
+   * FR-AI-6, FR-ACB-4: Builds Explain Error prompt and sends via existing link-mode AI flow.
+   */
+  private handleExplainError = async (): Promise<void> => {
+    const text = this.extractedTextArea?.value ?? '';
+    if (!text.trim()) {
+      return;
+    }
+    const langForPrompt =
+      this.detectedLanguage !== 'unknown'
+        ? this.detectedLanguage
+        : this.detectedError.kind || 'unknown';
+    const prompt = buildExplainErrorPrompt(text, langForPrompt);
+    await this.sendPromptToAiDestination(DEFAULT_AI_DESTINATION, prompt);
   };
 
   private finalizeSelection(rawPolygon: Point[]): void {
@@ -1102,7 +1356,6 @@ class DrawSearchOverlay {
       return;
     }
 
-    // Allow browser/extension shortcut Alt+Shift+S to reach Chrome commands
     if (event.altKey && event.shiftKey && event.key.toLowerCase() === 's') {
       return;
     }
@@ -1115,7 +1368,6 @@ class DrawSearchOverlay {
     if (isPanelActive) {
       const focusedControl = this.getFocusedPanelControl(event);
 
-      // FR-AI-2: Enter in question input triggers default destination (Claude)
       if (focusedControl === this.questionInput && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
@@ -1143,7 +1395,6 @@ class DrawSearchOverlay {
       }
     }
 
-    // Prevent other keys from leaking to the underlying webpage
     event.preventDefault();
     event.stopPropagation();
   };
@@ -1162,6 +1413,14 @@ class DrawSearchOverlay {
 
   private onCopyClick = (): void => {
     void this.copyExtractedText();
+  };
+
+  private onCopyMarkdownClick = (): void => {
+    void this.copyAsMarkdown();
+  };
+
+  private onExplainErrorClick = (): void => {
+    void this.handleExplainError();
   };
 
   private onCopyImageClick = (): void => {
@@ -1183,6 +1442,8 @@ class DrawSearchOverlay {
   private onGoogleHover = (): void => this.setDisclosureDestination('google');
   private onClaudeHover = (): void => this.setDisclosureDestination('claude');
   private onChatgptHover = (): void => this.setDisclosureDestination('chatgpt');
+  private onExplainErrorHover = (): void =>
+    this.setDisclosureDestination(DEFAULT_AI_DESTINATION);
   private onActionLeave = (): void =>
     this.setDisclosureDestination(DEFAULT_AI_DESTINATION);
 
@@ -1192,10 +1453,14 @@ class DrawSearchOverlay {
     this.selectionCanvas?.addEventListener('pointerup', this.onPointerEnd);
     this.selectionCanvas?.addEventListener('pointercancel', this.onPointerEnd);
 
-    this.extractedTextArea?.addEventListener('input', this.updateActionButtonsState);
+    this.extractedTextArea?.addEventListener('input', this.onTextAreaInput);
     this.questionInput?.addEventListener('input', this.updateActionButtonsState);
+    this.cleanupToggle?.addEventListener('change', this.onCleanupToggleChange);
+    this.showOriginalBtn?.addEventListener('click', this.onShowOriginalClick);
 
     this.copyBtn?.addEventListener('click', this.onCopyClick);
+    this.copyMarkdownBtn?.addEventListener('click', this.onCopyMarkdownClick);
+    this.explainErrorBtn?.addEventListener('click', this.onExplainErrorClick);
     this.copyImageBtn?.addEventListener('click', this.onCopyImageClick);
     this.googleBtn?.addEventListener('click', this.onGoogleClick);
     this.claudeBtn?.addEventListener('click', this.onClaudeClick);
@@ -1213,6 +1478,13 @@ class DrawSearchOverlay {
     this.chatgptBtn?.addEventListener('focus', this.onChatgptHover);
     this.chatgptBtn?.addEventListener('mouseleave', this.onActionLeave);
 
+    this.explainErrorBtn?.addEventListener(
+      'mouseenter',
+      this.onExplainErrorHover,
+    );
+    this.explainErrorBtn?.addEventListener('focus', this.onExplainErrorHover);
+    this.explainErrorBtn?.addEventListener('mouseleave', this.onActionLeave);
+
     window.addEventListener('resize', this.resizeCanvas);
     window.addEventListener('keydown', this.onKeyDown, { capture: true });
     window.addEventListener('keyup', this.onKeyUp, { capture: true });
@@ -1227,13 +1499,26 @@ class DrawSearchOverlay {
       this.onPointerEnd,
     );
 
-    this.extractedTextArea?.removeEventListener(
-      'input',
-      this.updateActionButtonsState,
-    );
+    this.extractedTextArea?.removeEventListener('input', this.onTextAreaInput);
     this.questionInput?.removeEventListener('input', this.updateActionButtonsState);
+    this.cleanupToggle?.removeEventListener(
+      'change',
+      this.onCleanupToggleChange,
+    );
+    this.showOriginalBtn?.removeEventListener(
+      'click',
+      this.onShowOriginalClick,
+    );
 
     this.copyBtn?.removeEventListener('click', this.onCopyClick);
+    this.copyMarkdownBtn?.removeEventListener(
+      'click',
+      this.onCopyMarkdownClick,
+    );
+    this.explainErrorBtn?.removeEventListener(
+      'click',
+      this.onExplainErrorClick,
+    );
     this.copyImageBtn?.removeEventListener('click', this.onCopyImageClick);
     this.googleBtn?.removeEventListener('click', this.onGoogleClick);
     this.claudeBtn?.removeEventListener('click', this.onClaudeClick);
@@ -1250,6 +1535,16 @@ class DrawSearchOverlay {
     this.chatgptBtn?.removeEventListener('mouseenter', this.onChatgptHover);
     this.chatgptBtn?.removeEventListener('focus', this.onChatgptHover);
     this.chatgptBtn?.removeEventListener('mouseleave', this.onActionLeave);
+
+    this.explainErrorBtn?.removeEventListener(
+      'mouseenter',
+      this.onExplainErrorHover,
+    );
+    this.explainErrorBtn?.removeEventListener(
+      'focus',
+      this.onExplainErrorHover,
+    );
+    this.explainErrorBtn?.removeEventListener('mouseleave', this.onActionLeave);
 
     window.removeEventListener('resize', this.resizeCanvas);
     window.removeEventListener('keydown', this.onKeyDown, { capture: true });

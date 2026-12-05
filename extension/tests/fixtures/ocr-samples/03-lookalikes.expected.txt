@@ -1,0 +1,5 @@
+import path from "node:path";
+const port = 3000;
+const scale = 1.25;
+const retries = 10;
+const msg = "Keep 2OO inside literal";

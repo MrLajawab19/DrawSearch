@@ -1,0 +1,1 @@
+When a user selects a paragraph of article text on a webpage, DrawSearch should keep “smart quotes” and numbers like 2026 intact. It must never treat normal English prose as source code or alter indentation.
