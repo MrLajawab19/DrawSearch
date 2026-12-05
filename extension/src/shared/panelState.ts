@@ -22,6 +22,7 @@ export interface PanelVisibilityState {
   showTextArea: boolean;
   showCodeControls: boolean;
   showSelectTextBtn: boolean;
+  showCopyImageBtn: boolean;
   showReadWithAiBtn: boolean;
   showCopyTextBtn: boolean;
   showCopyMarkdownBtn: boolean;
@@ -30,6 +31,7 @@ export interface PanelVisibilityState {
   canSearchGoogle: boolean;
   canAskAi: boolean;
   canSelectText: boolean;
+  canCopyImage: boolean;
 }
 
 export function getEscapeAction(mode: PanelMode): EscapeAction {
@@ -51,6 +53,7 @@ export function getPanelVisibility(
       showTextArea: false,
       showCodeControls: false,
       showSelectTextBtn: false,
+      showCopyImageBtn: false,
       showReadWithAiBtn: false,
       showCopyTextBtn: false,
       showCopyMarkdownBtn: false,
@@ -59,6 +62,7 @@ export function getPanelVisibility(
       canSearchGoogle: false,
       canAskAi: false,
       canSelectText: false,
+      canCopyImage: false,
     };
   }
 
@@ -68,6 +72,7 @@ export function getPanelVisibility(
       showTextArea: false,
       showCodeControls: false,
       showSelectTextBtn: true,
+      showCopyImageBtn: true,
       showReadWithAiBtn: true,
       showCopyTextBtn: false,
       showCopyMarkdownBtn: false,
@@ -76,6 +81,7 @@ export function getPanelVisibility(
       canSearchGoogle: true,
       canAskAi: true,
       canSelectText: true,
+      canCopyImage: true,
     };
   }
 
@@ -85,6 +91,7 @@ export function getPanelVisibility(
     showTextArea: true,
     showCodeControls: !input.isOcrRunning && input.hasText,
     showSelectTextBtn: false,
+    showCopyImageBtn: false,
     showReadWithAiBtn: false,
     showCopyTextBtn: true,
     showCopyMarkdownBtn: !input.isOcrRunning && input.hasText && input.isCode,
@@ -93,13 +100,25 @@ export function getPanelVisibility(
     canSearchGoogle: !input.isOcrRunning && input.hasText,
     canAskAi: !input.isOcrRunning && (input.hasText || input.hasQuestion),
     canSelectText: false,
+    canCopyImage: false,
   };
 }
+
+export type DisclosureAction = 'destination' | 'copy-image';
 
 export function buildDisclosureText(
   mode: PanelMode,
   destinationLabel: string,
+  action: DisclosureAction = 'destination',
 ): { prefix: string; destination: string; suffix: string } {
+  if (action === 'copy-image') {
+    return {
+      prefix: 'Copies the selection image to your clipboard. Nothing is sent.',
+      destination: '',
+      suffix: '',
+    };
+  }
+
   if (mode === 'image') {
     return {
       prefix: 'Copies selection PNG to clipboard and opens ',

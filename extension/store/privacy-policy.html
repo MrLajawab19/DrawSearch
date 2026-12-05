@@ -88,7 +88,7 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 0.10.10 &middot; Last updated: 2026-12-05</p>
+    <p class="meta">Version 0.10.11 &middot; Last updated: 2026-12-06</p>
 
     <p>
       DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
@@ -110,6 +110,9 @@
         you click <strong>Select text</strong>, and executes completely locally inside the extension using bundled
         Tesseract WebAssembly and language files. Code cleanup, language classification, and error detection also
         run strictly on-device.
+      </li>
+      <li>
+        <strong>Local-only clipboard copy:</strong> Clicking <strong>Copy image</strong> (or pressing <code>Ctrl+C</code>) in Image mode, or <strong>Copy text</strong> / <strong>Copy Markdown</strong> in Text mode, writes only to your local clipboard &mdash; nothing is sent anywhere.
       </li>
       <li>
         <strong>Preference-only storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to
@@ -155,7 +158,7 @@
     <ul>
       <li><strong>activeTab &amp; scripting:</strong> Used only after you click the extension icon or press the capture shortcut, to capture the visible tab and display the selection overlay on that tab.</li>
       <li><strong>offscreen:</strong> Runs the bundled local Tesseract OCR worker in an offscreen document only when you request text extraction.</li>
-      <li><strong>clipboardWrite:</strong> Writes cropped selection PNGs (when clicking Ask/Search in Image mode), recognized text, Markdown code blocks, or prompts to your clipboard only when you click an action button.</li>
+      <li><strong>clipboardWrite:</strong> Writes cropped selection PNGs (when clicking <strong>Copy image</strong> or Ask/Search in Image mode), recognized text, Markdown code blocks, or prompts only to your local clipboard when you click an action button or press the copy shortcut.</li>
       <li><strong>storage:</strong> Stores only your default AI destination preference (Claude or ChatGPT) via <code>chrome.storage.sync</code> for the Settings page (toolbar icon &rarr; Options).</li>
       <li><strong>Optional host permissions (<code>https://claude.ai/*</code>, <code>https://chatgpt.com/*</code>, <code>https://lens.google.com/*</code>) &amp; optional <code>clipboardRead</code>:</strong> Never requested automatically on install and never required to use DrawSearch. Granted only if you click Enable in Onboarding or Settings. Host permission is used solely after an explicit Ask or Search click to place your cropped image into the input box on that site without reading page data; optional <code>clipboardRead</code> is used only to execute <code>document.execCommand('paste')</code> for the image DrawSearch itself just placed on your clipboard, and DrawSearch never reads or stores clipboard content.</li>
     </ul>
