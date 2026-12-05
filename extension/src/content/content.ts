@@ -40,6 +40,42 @@ import {
   getPanelVisibility,
   type PanelMode,
 } from '../shared/panelState';
+import {
+  computeStrokeSegmentStyle,
+  getCursorForHitTarget,
+  hitTest,
+  moveRect,
+  resizeRect,
+  type HandleId,
+} from '../shared/selectionAdjust';
+import {
+  HANDLE_HIT_SIZE_PX,
+  HANDLE_VISUAL_SIZE_PX,
+  LIVE_BBOX_DASH_PATTERN,
+  LIVE_BBOX_LINE_WIDTH_PX,
+  LIVE_BBOX_STROKE_COLOR,
+  LIVE_THUMBNAIL_THROTTLE_MS,
+  MIN_ADJUST_RECT_SIZE_PX,
+  OCR_READJUST_DEBOUNCE_MS,
+  OUTSIDE_DIM_OPACITY,
+  RECT_BORDER_COLOR,
+  RECT_BORDER_WIDTH_PX,
+  RECT_CORNER_RADIUS_PX,
+  RECT_INNER_GLOW,
+  RECT_INNER_GLOW_BLUR_PX,
+  RECT_OUTER_GLOW_BLUE,
+  RECT_OUTER_GLOW_BLUE_BLUR_PX,
+  RECT_OUTER_GLOW_LAVENDER,
+  RECT_OUTER_GLOW_LAVENDER_BLUR_PX,
+  RECT_REVEAL_DURATION_MS,
+  STROKE_HEAD_FADE_POINTS,
+  STROKE_HEAD_GLOW_ALPHA,
+  STROKE_HEAD_GLOW_COLOR_RGB,
+  STROKE_HEAD_GLOW_RADIUS_PX,
+  STROKE_TAIL_ALPHA,
+  STROKE_TAIL_COLOR_RGB,
+  STROKE_TAIL_WIDTH_PX,
+} from '../shared/selectionStyle';
 import { loadDefaultAiDestination } from '../shared/settings';
 import overlayCss from './overlay.css?inline';
 
@@ -55,9 +91,13 @@ const REGISTERED_FLAG = '__drawsearchExtensionLoaded';
 class DrawSearchOverlay {
   private host: HTMLDivElement | null = null;
   private shadow: ShadowRoot | null = null;
+  private overlayRoot: HTMLDivElement | null = null;
   private captureImage: HTMLImageElement | null = null;
+  private dimmedLayer: HTMLDivElement | null = null;
   private selectionCanvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private selectionRectEl: HTMLDivElement | null = null;
+  private headGlowSprite: HTMLCanvasElement | null = null;
 
   private resultPanel: HTMLDivElement | null = null;
   private cropPreviewCanvas: HTMLCanvasElement | null = null;
@@ -89,10 +129,15 @@ class DrawSearchOverlay {
   private disclosureSuffixEl: HTMLSpanElement | null = null;
   private footerHintEl: HTMLSpanElement | null = null;
 
-  private isDrawing = false;
+  private interactionMode: 'idle' | 'draw' | 'resize' | 'move' = 'idle';
   private isShiftMode = false;
   private activePointerId: number | null = null;
   private currentPoints: Point[] = [];
+  private adjustHandle: HandleId | null = null;
+  private adjustStartPoint: Point = { x: 0, y: 0 };
+  private adjustStartRect: BoundingBox = { x: 0, y: 0, width: 0, height: 0 };
+  private lastThumbnailUpdateMs = 0;
+  private ocrReadjustTimer: number | null = null;
   private animFrameId: number | null = null;
   private activeOcrSessionId = 0;
   private scheduledCloseTimer: number | null = null;
@@ -143,14 +188,25 @@ class DrawSearchOverlay {
 
     const root = document.createElement('div');
     root.id = 'overlay-root';
+    this.applyStyleVariables(root);
     root.innerHTML = `
       <img id="capture-image" alt="Frozen Tab Capture" draggable="false" />
       <div id="dimmed-layer"></div>
       <canvas id="selection-canvas"></canvas>
+      <div id="selection-rect" class="hidden" aria-label="Adjustable selection rectangle">
+        <div class="ds-handle" data-handle="nw"></div>
+        <div class="ds-handle" data-handle="n"></div>
+        <div class="ds-handle" data-handle="ne"></div>
+        <div class="ds-handle" data-handle="e"></div>
+        <div class="ds-handle" data-handle="se"></div>
+        <div class="ds-handle" data-handle="s"></div>
+        <div class="ds-handle" data-handle="sw"></div>
+        <div class="ds-handle" data-handle="w"></div>
+      </div>
       <div id="status-hint">
         <span class="badge-dot"></span>
         <span>DrawSearch · Frozen page</span>
-        <span class="badge-keys">Draw to select rectangle · Hold <kbd>Shift</kbd> for direct rect · <kbd>Alt+Shift+S</kbd> or <kbd>Esc</kbd> to cancel</span>
+        <span class="badge-keys">Draw to select · Drag handles to adjust · Hold <kbd>Shift</kbd> for rect · <kbd>Esc</kbd> to cancel</span>
       </div>
       <div id="result-panel" class="hidden image-mode" role="region" aria-label="Selection Actions">
         <div class="panel-header">
@@ -222,13 +278,21 @@ class DrawSearchOverlay {
 
     this.host = host;
     this.shadow = shadow;
+    this.overlayRoot = root;
     this.captureImage = shadow.getElementById(
       'capture-image',
     ) as HTMLImageElement | null;
+    this.dimmedLayer = shadow.getElementById(
+      'dimmed-layer',
+    ) as HTMLDivElement | null;
     this.selectionCanvas = shadow.getElementById(
       'selection-canvas',
     ) as HTMLCanvasElement | null;
     this.ctx = this.selectionCanvas?.getContext('2d') ?? null;
+    this.selectionRectEl = shadow.getElementById(
+      'selection-rect',
+    ) as HTMLDivElement | null;
+    this.headGlowSprite = this.createHeadGlowSprite();
 
     this.resultPanel = shadow.getElementById(
       'result-panel',
@@ -330,6 +394,65 @@ class DrawSearchOverlay {
     void this.refreshDefaultAiDestination();
   }
 
+  private applyStyleVariables(root: HTMLElement): void {
+    root.style.setProperty('--ds-rect-radius', `${RECT_CORNER_RADIUS_PX}px`);
+    root.style.setProperty(
+      '--ds-rect-border-width',
+      `${RECT_BORDER_WIDTH_PX}px`,
+    );
+    root.style.setProperty('--ds-rect-border-color', RECT_BORDER_COLOR);
+    root.style.setProperty('--ds-glow-blue', RECT_OUTER_GLOW_BLUE);
+    root.style.setProperty(
+      '--ds-glow-blue-blur',
+      `${RECT_OUTER_GLOW_BLUE_BLUR_PX}px`,
+    );
+    root.style.setProperty('--ds-glow-lav', RECT_OUTER_GLOW_LAVENDER);
+    root.style.setProperty(
+      '--ds-glow-lav-blur',
+      `${RECT_OUTER_GLOW_LAVENDER_BLUR_PX}px`,
+    );
+    root.style.setProperty('--ds-inner-glow', RECT_INNER_GLOW);
+    root.style.setProperty(
+      '--ds-inner-glow-blur',
+      `${RECT_INNER_GLOW_BLUR_PX}px`,
+    );
+    root.style.setProperty('--ds-dim-opacity', String(OUTSIDE_DIM_OPACITY));
+    root.style.setProperty('--ds-reveal-ms', `${RECT_REVEAL_DURATION_MS}ms`);
+    root.style.setProperty('--ds-handle-size', `${HANDLE_VISUAL_SIZE_PX}px`);
+    root.style.setProperty('--ds-handle-hit', `${HANDLE_HIT_SIZE_PX}px`);
+  }
+
+  private createHeadGlowSprite(): HTMLCanvasElement | null {
+    const r = STROKE_HEAD_GLOW_RADIUS_PX;
+    const size = r * 2;
+    const sprite = document.createElement('canvas');
+    sprite.width = size;
+    sprite.height = size;
+    const sCtx = sprite.getContext('2d');
+    if (!sCtx) {
+      return null;
+    }
+
+    const grad = sCtx.createRadialGradient(r, r, 0, r, r, r);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${STROKE_HEAD_GLOW_ALPHA})`);
+    grad.addColorStop(
+      0.38,
+      `rgba(${STROKE_HEAD_GLOW_COLOR_RGB.r}, ${STROKE_HEAD_GLOW_COLOR_RGB.g}, ${STROKE_HEAD_GLOW_COLOR_RGB.b}, ${(STROKE_HEAD_GLOW_ALPHA * 0.68).toFixed(3)})`,
+    );
+    grad.addColorStop(
+      0.72,
+      `rgba(${STROKE_TAIL_COLOR_RGB.r}, ${STROKE_TAIL_COLOR_RGB.g}, ${STROKE_TAIL_COLOR_RGB.b}, ${(STROKE_HEAD_GLOW_ALPHA * 0.22).toFixed(3)})`,
+    );
+    grad.addColorStop(
+      1,
+      `rgba(${STROKE_TAIL_COLOR_RGB.r}, ${STROKE_TAIL_COLOR_RGB.g}, ${STROKE_TAIL_COLOR_RGB.b}, 0)`,
+    );
+
+    sCtx.fillStyle = grad;
+    sCtx.fillRect(0, 0, size, size);
+    return sprite;
+  }
+
   private async refreshDefaultAiDestination(): Promise<void> {
     const dest = await loadDefaultAiDestination();
     if (!this.isOpen()) {
@@ -360,6 +483,13 @@ class DrawSearchOverlay {
     }
   }
 
+  private clearReadjustOcrTimer(): void {
+    if (this.ocrReadjustTimer !== null) {
+      window.clearTimeout(this.ocrReadjustTimer);
+      this.ocrReadjustTimer = null;
+    }
+  }
+
   private clearScheduledClose(): void {
     if (this.scheduledCloseTimer !== null) {
       window.clearTimeout(this.scheduledCloseTimer);
@@ -381,6 +511,7 @@ class DrawSearchOverlay {
   public close(): void {
     this.activeOcrSessionId++;
     this.clearScheduledClose();
+    this.clearReadjustOcrTimer();
 
     if (this.animFrameId !== null) {
       cancelAnimationFrame(this.animFrameId);
@@ -399,6 +530,11 @@ class DrawSearchOverlay {
       this.selectionCanvas.width = 0;
       this.selectionCanvas.height = 0;
     }
+    if (this.headGlowSprite) {
+      this.headGlowSprite.width = 0;
+      this.headGlowSprite.height = 0;
+      this.headGlowSprite = null;
+    }
     if (this.cropPreviewCanvas) {
       this.cropPreviewCanvas.width = 0;
       this.cropPreviewCanvas.height = 0;
@@ -410,9 +546,12 @@ class DrawSearchOverlay {
     }
 
     this.shadow = null;
+    this.overlayRoot = null;
     this.captureImage = null;
+    this.dimmedLayer = null;
     this.selectionCanvas = null;
     this.ctx = null;
+    this.selectionRectEl = null;
     this.resultPanel = null;
     this.cropPreviewCanvas = null;
     this.ocrStatusText = null;
@@ -442,7 +581,8 @@ class DrawSearchOverlay {
     this.disclosureDestinationEl = null;
     this.disclosureSuffixEl = null;
     this.footerHintEl = null;
-    this.isDrawing = false;
+    this.interactionMode = 'idle';
+    this.adjustHandle = null;
     this.activePointerId = null;
     this.currentPoints = [];
   }
@@ -502,7 +642,14 @@ class DrawSearchOverlay {
     this.ctx.scale(dpr, dpr);
 
     if (this.selectionState.active) {
-      this.renderFinalSelection();
+      const clamped = moveRect(
+        this.selectionState.cssBoundingBox,
+        0,
+        0,
+        { width: cssWidth, height: cssHeight },
+      );
+      this.syncPhysicalFromCss(clamped);
+      this.renderFinalSelection(false);
       this.positionResultPanel(this.selectionState.cssBoundingBox);
     }
   };
@@ -533,6 +680,7 @@ class DrawSearchOverlay {
 
   private clearSelection(): void {
     this.clearScheduledClose();
+    this.clearReadjustOcrTimer();
     this.panelMode = 'idle';
     this.selectionState = this.createEmptySelection();
     this.resetOcrState();
@@ -540,6 +688,16 @@ class DrawSearchOverlay {
     if (this.ctx && this.selectionCanvas) {
       const { width, height } = this.getViewportSize();
       this.ctx.clearRect(0, 0, width, height);
+    }
+    if (this.selectionRectEl) {
+      this.selectionRectEl.classList.add('hidden');
+      this.selectionRectEl.classList.remove('reveal', 'moving');
+    }
+    if (this.dimmedLayer) {
+      this.dimmedLayer.classList.remove('hidden');
+    }
+    if (this.overlayRoot) {
+      this.overlayRoot.style.cursor = 'crosshair';
     }
 
     if (this.resultPanel) {
@@ -569,7 +727,7 @@ class DrawSearchOverlay {
     const { width, height } = this.getViewportSize();
     this.ctx.clearRect(0, 0, width, height);
 
-    // Live feedback: dashed bounding rectangle growing with all recorded points
+    // Subtle thin live dashed bounding box so the selection stays unobtrusive
     if (this.currentPoints.length >= 2) {
       const liveResolved = resolveSelectionRect(
         this.currentPoints,
@@ -583,9 +741,9 @@ class DrawSearchOverlay {
 
       if (previewBox.width >= 2 || previewBox.height >= 2) {
         this.ctx.save();
-        this.ctx.setLineDash([6, 4]);
-        this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
-        this.ctx.lineWidth = 1.5;
+        this.ctx.setLineDash([...LIVE_BBOX_DASH_PATTERN]);
+        this.ctx.strokeStyle = LIVE_BBOX_STROKE_COLOR;
+        this.ctx.lineWidth = LIVE_BBOX_LINE_WIDTH_PX;
         this.ctx.strokeRect(
           previewBox.x,
           previewBox.y,
@@ -597,30 +755,63 @@ class DrawSearchOverlay {
     }
 
     this.ctx.save();
-    this.ctx.strokeStyle = '#ffffff';
-    this.ctx.lineWidth = 2.5;
     this.ctx.lineCap = 'round';
     this.ctx.lineJoin = 'round';
-    this.ctx.shadowColor = '#00f0ff';
-    this.ctx.shadowBlur = 12;
 
-    this.ctx.beginPath();
     if (this.isShiftMode && this.currentPoints.length >= 2) {
       const start = this.currentPoints[0];
       const end = this.currentPoints[this.currentPoints.length - 1];
+      this.ctx.strokeStyle = `rgba(${STROKE_TAIL_COLOR_RGB.r}, ${STROKE_TAIL_COLOR_RGB.g}, ${STROKE_TAIL_COLOR_RGB.b}, 0.85)`;
+      this.ctx.lineWidth = STROKE_TAIL_WIDTH_PX + 2;
       this.ctx.strokeRect(
         Math.min(start.x, end.x),
         Math.min(start.y, end.y),
         Math.abs(end.x - start.x),
         Math.abs(end.y - start.y),
       );
+    } else if (this.currentPoints.length === 1) {
+      const p0 = this.currentPoints[0];
+      const style = computeStrokeSegmentStyle(0, 1);
+      this.ctx.fillStyle = style.color;
+      this.ctx.beginPath();
+      this.ctx.arc(p0.x, p0.y, style.width / 2, 0, Math.PI * 2);
+      this.ctx.fill();
     } else {
-      this.ctx.moveTo(this.currentPoints[0].x, this.currentPoints[0].y);
-      for (let i = 1; i < this.currentPoints.length; i++) {
-        this.ctx.lineTo(this.currentPoints[i].x, this.currentPoints[i].y);
+      const pts = this.currentPoints;
+      const totalSegments = pts.length - 1;
+      const headStart = Math.max(0, totalSegments - STROKE_HEAD_FADE_POINTS);
+
+      // Batch all tail segments behind the head taper into one draw call (60 fps fast path)
+      if (headStart > 0) {
+        this.ctx.strokeStyle = `rgba(${STROKE_TAIL_COLOR_RGB.r}, ${STROKE_TAIL_COLOR_RGB.g}, ${STROKE_TAIL_COLOR_RGB.b}, ${STROKE_TAIL_ALPHA})`;
+        this.ctx.lineWidth = STROKE_TAIL_WIDTH_PX;
+        this.ctx.beginPath();
+        this.ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i <= headStart; i++) {
+          this.ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        this.ctx.stroke();
       }
-      this.ctx.stroke();
+
+      // Draw only the last ~STROKE_HEAD_FADE_POINTS segments with smooth width/brightness taper
+      for (let i = headStart; i < totalSegments; i++) {
+        const segStyle = computeStrokeSegmentStyle(i, totalSegments);
+        this.ctx.strokeStyle = segStyle.color;
+        this.ctx.lineWidth = segStyle.width;
+        this.ctx.beginPath();
+        this.ctx.moveTo(pts[i].x, pts[i].y);
+        this.ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
+        this.ctx.stroke();
+      }
     }
+
+    // Blit cached radial glow sprite once at the moving pointer tip (avoids per-segment shadowBlur)
+    const tip = this.currentPoints[this.currentPoints.length - 1];
+    if (this.headGlowSprite && tip) {
+      const r = STROKE_HEAD_GLOW_RADIUS_PX;
+      this.ctx.drawImage(this.headGlowSprite, tip.x - r, tip.y - r, r * 2, r * 2);
+    }
+
     this.ctx.restore();
   }
 
@@ -635,10 +826,11 @@ class DrawSearchOverlay {
   }
 
   /**
-   * Renders the clamped axis-aligned bounding rectangle with dimmed outside and glowing outline.
+   * Renders the adjustable DOM selection rectangle inside Shadow DOM with rounded
+   * corners, multi-layer outer/inner glow, 8 handles, and outside dimmed spread.
    */
-  private renderFinalSelection(): void {
-    if (!this.ctx || !this.selectionCanvas || !this.selectionState.active) {
+  private renderFinalSelection(playReveal = false): void {
+    if (!this.selectionRectEl || !this.selectionState.active) {
       return;
     }
 
@@ -647,24 +839,28 @@ class DrawSearchOverlay {
       return;
     }
 
-    const { width, height } = this.getViewportSize();
-    this.ctx.clearRect(0, 0, width, height);
+    if (this.ctx && this.selectionCanvas) {
+      const { width, height } = this.getViewportSize();
+      this.ctx.clearRect(0, 0, width, height);
+    }
 
-    this.ctx.save();
-    this.ctx.beginPath();
-    this.ctx.rect(0, 0, width, height);
-    this.ctx.rect(box.x, box.y, box.width, box.height);
-    this.ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    this.ctx.fill('evenodd');
-    this.ctx.restore();
+    if (this.dimmedLayer) {
+      this.dimmedLayer.classList.add('hidden');
+    }
 
-    this.ctx.save();
-    this.ctx.strokeStyle = '#ffffff';
-    this.ctx.lineWidth = 2.5;
-    this.ctx.shadowColor = '#00f0ff';
-    this.ctx.shadowBlur = 14;
-    this.ctx.strokeRect(box.x, box.y, box.width, box.height);
-    this.ctx.restore();
+    this.selectionRectEl.style.left = `${Math.round(box.x)}px`;
+    this.selectionRectEl.style.top = `${Math.round(box.y)}px`;
+    this.selectionRectEl.style.width = `${Math.round(box.width)}px`;
+    this.selectionRectEl.style.height = `${Math.round(box.height)}px`;
+
+    if (playReveal) {
+      this.selectionRectEl.classList.remove('reveal');
+      // Force reflow only on initial selection appearance so 150ms reveal replays cleanly
+      void this.selectionRectEl.offsetWidth;
+      this.selectionRectEl.classList.add('reveal');
+    }
+
+    this.selectionRectEl.classList.remove('hidden');
   }
 
   /**
@@ -935,10 +1131,13 @@ class DrawSearchOverlay {
   }
 
   private returnToImageMode = (): void => {
+    this.clearReadjustOcrTimer();
     this.enterImageMode();
   };
 
-  private async executeOcrForSelection(): Promise<void> {
+  private async executeOcrForSelection(
+    options: { preserveExistingText?: boolean } = {},
+  ): Promise<void> {
     if (
       !this.captureImage ||
       !this.resultPanel ||
@@ -949,29 +1148,38 @@ class DrawSearchOverlay {
       return;
     }
 
+    const preserveExistingText = Boolean(options.preserveExistingText);
     this.clearScheduledClose();
+    this.clearReadjustOcrTimer();
     this.hidePasteNotice();
     this.panelMode = 'text';
     this.isOcrRunning = true;
-    this.isCodeDetected = false;
 
     const sessionId = ++this.activeOcrSessionId;
     const { cssBoundingBox, physicalBoundingBox } = this.selectionState;
 
-    this.rawOcrText = '';
-    this.latestCleanResult = null;
-    this.detectedLanguage = 'unknown';
-    this.detectedError = { isError: false, kind: null, headline: null };
+    if (!preserveExistingText) {
+      this.isCodeDetected = false;
+      this.rawOcrText = '';
+      this.latestCleanResult = null;
+      this.detectedLanguage = 'unknown';
+      this.detectedError = { isError: false, kind: null, headline: null };
+      this.extractedTextArea.value = '';
+      this.extractedTextArea.placeholder = 'Reading text...';
+      this.extractedTextArea.disabled = true;
+    } else {
+      // Keep previous text visible while updated OCR runs
+      this.extractedTextArea.disabled = false;
+    }
 
     if (this.ocrStatusText) {
-      this.ocrStatusText.textContent = 'Reading text...';
+      this.ocrStatusText.textContent = preserveExistingText
+        ? 'Updating text...'
+        : 'Reading text...';
     }
     if (this.ocrTimingText) {
       this.ocrTimingText.textContent = '';
     }
-    this.extractedTextArea.value = '';
-    this.extractedTextArea.placeholder = 'Reading text...';
-    this.extractedTextArea.disabled = true;
 
     if (this.copyBtn && this.copyBtnText) {
       this.copyBtn.classList.remove('copied');
@@ -1465,15 +1673,9 @@ class DrawSearchOverlay {
     await this.sendPromptToAiDestination(this.defaultAiDestination, prompt);
   };
 
-  private finalizeSelectionRect(cssBoundingBox: BoundingBox): void {
+  private syncPhysicalFromCss(cssBoundingBox: BoundingBox): void {
     const { width: viewportWidth, height: viewportHeight } =
       this.getViewportSize();
-
-    if (cssBoundingBox.width < 1 || cssBoundingBox.height < 1) {
-      this.clearSelection();
-      return;
-    }
-
     const { scaleX, scaleY } = this.getImageScaleRatios();
     const physicalWidth =
       this.captureImage?.naturalWidth || Math.round(viewportWidth * scaleX);
@@ -1495,62 +1697,190 @@ class DrawSearchOverlay {
       cssBoundingBox,
       physicalBoundingBox,
     };
+  }
 
-    this.renderFinalSelection();
+  private finalizeSelectionRect(cssBoundingBox: BoundingBox): void {
+    if (cssBoundingBox.width < 1 || cssBoundingBox.height < 1) {
+      this.clearSelection();
+      return;
+    }
+
+    this.syncPhysicalFromCss(cssBoundingBox);
+    this.renderFinalSelection(true);
     this.enterImageMode();
   }
 
+  private applyAdjustedRect(
+    nextCssBox: BoundingBox,
+    isFinalRelease: boolean,
+  ): void {
+    this.syncPhysicalFromCss(nextCssBox);
+    this.renderFinalSelection(false);
+    this.positionResultPanel(nextCssBox);
+
+    if (this.panelMode === 'image' && this.ocrTimingText) {
+      const { physicalBoundingBox } = this.selectionState;
+      this.ocrTimingText.textContent = `${Math.round(physicalBoundingBox.width)} × ${Math.round(physicalBoundingBox.height)} px`;
+    }
+
+    const now = performance.now();
+    if (
+      isFinalRelease ||
+      now - this.lastThumbnailUpdateMs >= LIVE_THUMBNAIL_THROTTLE_MS
+    ) {
+      this.lastThumbnailUpdateMs = now;
+      this.renderCropThumbnail();
+    }
+
+    if (this.panelMode === 'text') {
+      // Cancel any running OCR or pending debounce while rectangle changes
+      this.clearReadjustOcrTimer();
+      this.activeOcrSessionId++;
+      this.isOcrRunning = false;
+
+      if (this.ocrStatusText) {
+        this.ocrStatusText.textContent = 'Updating text...';
+      }
+
+      if (isFinalRelease) {
+        this.ocrReadjustTimer = window.setTimeout(() => {
+          this.ocrReadjustTimer = null;
+          if (this.selectionState.active && this.panelMode === 'text') {
+            void this.executeOcrForSelection({ preserveExistingText: true });
+          }
+        }, OCR_READJUST_DEBOUNCE_MS);
+      }
+    }
+  }
+
+  private isEventInsidePanel(e: Event): boolean {
+    if (!this.resultPanel) {
+      return false;
+    }
+    return e.composedPath().includes(this.resultPanel);
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 || !this.selectionCanvas) {
+    if (e.button !== 0 || !this.overlayRoot) {
+      return;
+    }
+    if (this.isEventInsidePanel(e)) {
       return;
     }
 
-    if (this.selectionState.active) {
-      this.clearSelection();
-    }
-
-    this.isDrawing = true;
+    const pt = this.getCanvasPoint(e);
     this.activePointerId = e.pointerId;
     this.isShiftMode = e.shiftKey;
-    this.currentPoints = [this.getCanvasPoint(e)];
+
+    if (this.selectionState.active) {
+      const hit = hitTest(
+        this.selectionState.cssBoundingBox,
+        pt,
+        HANDLE_HIT_SIZE_PX,
+      );
+      if (hit === 'move') {
+        this.interactionMode = 'move';
+        this.adjustHandle = null;
+        this.adjustStartPoint = pt;
+        this.adjustStartRect = { ...this.selectionState.cssBoundingBox };
+        this.selectionRectEl?.classList.remove('reveal');
+        this.selectionRectEl?.classList.add('moving');
+        this.overlayRoot.style.cursor = 'grabbing';
+      } else if (hit !== 'none') {
+        this.interactionMode = 'resize';
+        this.adjustHandle = hit;
+        this.adjustStartPoint = pt;
+        this.adjustStartRect = { ...this.selectionState.cssBoundingBox };
+        this.selectionRectEl?.classList.remove('reveal');
+        this.overlayRoot.style.cursor = getCursorForHitTarget(hit);
+      } else {
+        this.clearSelection();
+        this.interactionMode = 'draw';
+        this.currentPoints = [pt];
+        this.requestActiveStrokeRender();
+      }
+    } else {
+      this.interactionMode = 'draw';
+      this.currentPoints = [pt];
+      this.requestActiveStrokeRender();
+    }
 
     try {
-      this.selectionCanvas.setPointerCapture(e.pointerId);
+      this.overlayRoot.setPointerCapture(e.pointerId);
     } catch {
       // Window capture fallback listeners will still handle release
     }
-
-    this.requestActiveStrokeRender();
   };
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (!this.isDrawing || this.activePointerId !== e.pointerId) {
+    if (this.interactionMode === 'idle') {
+      if (this.selectionState.active && this.overlayRoot) {
+        if (this.isEventInsidePanel(e)) {
+          this.overlayRoot.style.cursor = 'default';
+        } else {
+          const hit = hitTest(
+            this.selectionState.cssBoundingBox,
+            this.getCanvasPoint(e),
+            HANDLE_HIT_SIZE_PX,
+          );
+          this.overlayRoot.style.cursor = getCursorForHitTarget(hit);
+        }
+      }
       return;
     }
 
-    this.isShiftMode = e.shiftKey;
-    const pt = this.getCanvasPoint(e);
-    if (this.isShiftMode && this.currentPoints.length >= 1) {
-      this.currentPoints = [this.currentPoints[0], pt];
-    } else {
-      this.currentPoints.push(pt);
+    if (this.activePointerId !== e.pointerId) {
+      return;
     }
-    this.requestActiveStrokeRender();
+
+    const pt = this.getCanvasPoint(e);
+
+    if (this.interactionMode === 'draw') {
+      this.isShiftMode = e.shiftKey;
+      if (this.isShiftMode && this.currentPoints.length >= 1) {
+        this.currentPoints = [this.currentPoints[0], pt];
+      } else {
+        this.currentPoints.push(pt);
+      }
+      this.requestActiveStrokeRender();
+      return;
+    }
+
+    const viewport = this.getViewportSize();
+    const dx = pt.x - this.adjustStartPoint.x;
+    const dy = pt.y - this.adjustStartPoint.y;
+
+    if (this.interactionMode === 'move') {
+      const next = moveRect(this.adjustStartRect, dx, dy, viewport);
+      this.applyAdjustedRect(next, false);
+    } else if (this.interactionMode === 'resize' && this.adjustHandle) {
+      const next = resizeRect(
+        this.adjustStartRect,
+        this.adjustHandle,
+        dx,
+        dy,
+        viewport,
+        MIN_ADJUST_RECT_SIZE_PX,
+      );
+      this.applyAdjustedRect(next, false);
+    }
   };
 
-  private finishStroke(
+  private finishPointerInteraction(
     source: 'pointerup' | 'lostpointercapture' | 'pointercancel',
     e?: PointerEvent,
   ): void {
-    if (!this.isDrawing) {
+    if (this.interactionMode === 'idle') {
       return;
     }
     if (e && this.activePointerId !== null && e.pointerId !== this.activePointerId) {
       return;
     }
 
+    const mode = this.interactionMode;
     const pointerId = this.activePointerId;
-    if (e && source === 'pointerup' && this.currentPoints.length > 0) {
+
+    if (mode === 'draw' && e && source === 'pointerup' && this.currentPoints.length > 0) {
       const releasePt = this.getCanvasPoint(e);
       if (this.isShiftMode) {
         this.currentPoints = [this.currentPoints[0], releasePt];
@@ -1562,20 +1892,51 @@ class DrawSearchOverlay {
       }
     }
 
-    // Clear drawing flags before releasePointerCapture so re-entrant lostpointercapture does not double-fire
-    this.isDrawing = false;
+    // Reset interaction state before releasePointerCapture so re-entrant lostpointercapture does not double-fire
+    this.interactionMode = 'idle';
     this.activePointerId = null;
+    this.selectionRectEl?.classList.remove('moving');
+    if (this.overlayRoot) {
+      this.overlayRoot.style.cursor = 'crosshair';
+    }
 
-    if (this.selectionCanvas && pointerId !== null) {
+    if (this.overlayRoot && pointerId !== null) {
       try {
-        if (this.selectionCanvas.hasPointerCapture?.(pointerId)) {
-          this.selectionCanvas.releasePointerCapture(pointerId);
+        if (this.overlayRoot.hasPointerCapture?.(pointerId)) {
+          this.overlayRoot.releasePointerCapture(pointerId);
         }
       } catch {
         // Ignore
       }
     }
 
+    if (mode === 'move' || mode === 'resize') {
+      let finalRect = this.selectionState.cssBoundingBox;
+      if (e && source === 'pointerup') {
+        const pt = this.getCanvasPoint(e);
+        const viewport = this.getViewportSize();
+        const dx = pt.x - this.adjustStartPoint.x;
+        const dy = pt.y - this.adjustStartPoint.y;
+        finalRect =
+          mode === 'move'
+            ? moveRect(this.adjustStartRect, dx, dy, viewport)
+            : this.adjustHandle
+              ? resizeRect(
+                  this.adjustStartRect,
+                  this.adjustHandle,
+                  dx,
+                  dy,
+                  viewport,
+                  MIN_ADJUST_RECT_SIZE_PX,
+                )
+              : finalRect;
+      }
+      this.adjustHandle = null;
+      this.applyAdjustedRect(finalRect, true);
+      return;
+    }
+
+    // mode === 'draw'
     const points = this.currentPoints;
     this.currentPoints = [];
 
@@ -1586,15 +1947,6 @@ class DrawSearchOverlay {
       viewportWidth,
       viewportHeight,
     );
-
-    console.debug('[DrawSearch] Selection release', {
-      event: source,
-      pointCount: points.length,
-      rawBox: resolution.rawBox,
-      clampedBox: resolution.rect,
-      branch: resolution.status,
-      reason: resolution.reason ?? null,
-    });
 
     if (
       resolution.status === 'too_small' ||
@@ -1609,15 +1961,15 @@ class DrawSearchOverlay {
   }
 
   private onWindowPointerUp = (e: PointerEvent): void => {
-    this.finishStroke('pointerup', e);
+    this.finishPointerInteraction('pointerup', e);
   };
 
   private onWindowPointerCancel = (e: PointerEvent): void => {
-    this.finishStroke('pointercancel', e);
+    this.finishPointerInteraction('pointercancel', e);
   };
 
   private onLostPointerCapture = (e: PointerEvent): void => {
-    this.finishStroke('lostpointercapture', e);
+    this.finishPointerInteraction('lostpointercapture', e);
   };
 
   private getFocusedPanelControl(event: KeyboardEvent): HTMLElement | null {
@@ -1758,8 +2110,8 @@ class DrawSearchOverlay {
     this.setDisclosureDestination(this.defaultAiDestination);
 
   private bindEvents(): void {
-    this.selectionCanvas?.addEventListener('pointerdown', this.onPointerDown);
-    this.selectionCanvas?.addEventListener(
+    this.overlayRoot?.addEventListener('pointerdown', this.onPointerDown);
+    this.overlayRoot?.addEventListener(
       'lostpointercapture',
       this.onLostPointerCapture,
     );
@@ -1814,8 +2166,8 @@ class DrawSearchOverlay {
   }
 
   private unbindEvents(): void {
-    this.selectionCanvas?.removeEventListener('pointerdown', this.onPointerDown);
-    this.selectionCanvas?.removeEventListener(
+    this.overlayRoot?.removeEventListener('pointerdown', this.onPointerDown);
+    this.overlayRoot?.removeEventListener(
       'lostpointercapture',
       this.onLostPointerCapture,
     );

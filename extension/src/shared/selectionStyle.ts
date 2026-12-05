@@ -1,0 +1,82 @@
+/**
+ * Visual & interaction tuning constants for selection stroke drawing,
+ * the adjustable selection rectangle, and live/OCR update timing.
+ * Edit these values directly to adjust visuals without touching rendering logic.
+ */
+
+export interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
+/** Stroke thickness at the trailing tail of a drawn stroke (px). */
+export const STROKE_TAIL_WIDTH_PX = 4.5;
+
+/** Stroke thickness at the bright leading head tip (px). */
+export const STROKE_HEAD_WIDTH_PX = 11;
+
+/** Trailing blue stroke color (RGB). */
+export const STROKE_TAIL_COLOR_RGB: RgbColor = { r: 59, g: 130, b: 246 }; // #3b82f6
+
+/** Leading lavender-white stroke color at the moving tip (RGB). */
+export const STROKE_HEAD_COLOR_RGB: RgbColor = { r: 243, g: 232, b: 255 }; // #f3e8ff
+
+/** Opacity at the trailing tail of the stroke (0..1). */
+export const STROKE_TAIL_ALPHA = 0.62;
+
+/** Opacity at the leading tip of the stroke (0..1). */
+export const STROKE_HEAD_ALPHA = 1;
+
+/** Number of recent stroke points that form the thick glowing head taper. */
+export const STROKE_HEAD_FADE_POINTS = 18;
+
+/** Radius of the cached radial glow sprite rendered under the moving pointer tip (px). */
+export const STROKE_HEAD_GLOW_RADIUS_PX = 30;
+
+/** Peak alpha of the head glow sprite (0..1). */
+export const STROKE_HEAD_GLOW_ALPHA = 0.58;
+
+/** Outer lavender-violet color of the moving tip glow halo (RGB). */
+export const STROKE_HEAD_GLOW_COLOR_RGB: RgbColor = { r: 192, g: 132, b: 252 };
+
+/** Subtle live dashed bounding rectangle styling while actively drawing. */
+export const LIVE_BBOX_DASH_PATTERN = [5, 5] as const;
+export const LIVE_BBOX_LINE_WIDTH_PX = 1;
+export const LIVE_BBOX_STROKE_COLOR = 'rgba(147, 197, 253, 0.55)';
+
+/** Final adjustable rectangle corner radius (px). */
+export const RECT_CORNER_RADIUS_PX = 14;
+
+/** Final rectangle border thickness (px) and color. */
+export const RECT_BORDER_WIDTH_PX = 2.5;
+export const RECT_BORDER_COLOR = 'rgba(248, 250, 252, 0.94)';
+
+/** Final rectangle multi-layer glow (outer blue, outer lavender, faint inner). */
+export const RECT_OUTER_GLOW_BLUE = 'rgba(59, 130, 246, 0.58)';
+export const RECT_OUTER_GLOW_BLUE_BLUR_PX = 22;
+export const RECT_OUTER_GLOW_LAVENDER = 'rgba(221, 214, 254, 0.65)';
+export const RECT_OUTER_GLOW_LAVENDER_BLUR_PX = 10;
+export const RECT_INNER_GLOW = 'rgba(224, 231, 255, 0.28)';
+export const RECT_INNER_GLOW_BLUR_PX = 10;
+
+/** Backdrop dim opacity outside the final selection rectangle (0..1). */
+export const OUTSIDE_DIM_OPACITY = 0.44;
+
+/** Reveal scale/fade duration when final rectangle first appears (ms). */
+export const RECT_REVEAL_DURATION_MS = 150;
+
+/** Visual diameter of each corner/edge circular handle (px). */
+export const HANDLE_VISUAL_SIZE_PX = 10;
+
+/** Pointer hit-target square size centered on each handle (px). */
+export const HANDLE_HIT_SIZE_PX = 28;
+
+/** Minimum width/height when resizing the adjustable rectangle (px). */
+export const MIN_ADJUST_RECT_SIZE_PX = 24;
+
+/** Throttle interval for live thumbnail canvas redraws while dragging (ms). */
+export const LIVE_THUMBNAIL_THROTTLE_MS = 60;
+
+/** Delay before re-running OCR after releasing a handle/move in Text mode (ms). */
+export const OCR_READJUST_DEBOUNCE_MS = 400;
