@@ -1,0 +1,52 @@
+/**
+ * Shared message contracts and URL restriction checks for the Chrome extension.
+ */
+
+export type ExtensionMessage =
+  | { type: 'DRAWSEARCH_TOGGLE_OFF' }
+  | { type: 'DRAWSEARCH_OPEN_CAPTURE'; dataUrl: string };
+
+export interface ToggleOffResponse {
+  wasOpen: boolean;
+}
+
+export interface OpenCaptureResponse {
+  ok: boolean;
+}
+
+/**
+ * Returns a human-readable explanation if the tab URL is blocked by Chrome
+ * security policies (chrome://, Web Store, internal extension/browser pages),
+ * or null if capture should be attempted.
+ */
+export function getUnsupportedCaptureReason(url?: string): string | null {
+  if (!url) {
+    return 'Cannot determine the active tab URL. Chrome blocks capturing restricted tabs.';
+  }
+
+  const lower = url.toLowerCase();
+
+  if (
+    lower.startsWith('chrome://') ||
+    lower.startsWith('edge://') ||
+    lower.startsWith('brave://') ||
+    lower.startsWith('about:') ||
+    lower.startsWith('devtools://') ||
+    lower.startsWith('view-source:')
+  ) {
+    return 'DrawSearch cannot capture browser internal pages (such as chrome:// or settings pages). Try again on a regular webpage.';
+  }
+
+  if (lower.startsWith('chrome-extension://')) {
+    return 'DrawSearch cannot capture extension pages due to Chrome security restrictions. Try again on a regular webpage.';
+  }
+
+  if (
+    lower.startsWith('https://chrome.google.com/webstore') ||
+    lower.startsWith('https://chromewebstore.google.com')
+  ) {
+    return 'Chrome blocks extensions from capturing or injecting overlays on the Chrome Web Store.';
+  }
+
+  return null;
+}

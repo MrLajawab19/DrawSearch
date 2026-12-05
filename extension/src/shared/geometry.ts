@@ -1,0 +1,230 @@
+/**
+ * Pure geometry functions for selection, smoothing, bounding boxes,
+ * and coordinate translation.
+ *
+ * Implements:
+ * - FR-SEL-3: Path smoothing and auto-closing.
+ * - FR-SEL-6: Rectangle mode.
+ * - FR-SEL-10: Bounding box with margins and polygon representation.
+ * - FR-CAP-3: DevicePixelRatio and browser zoom coordinate mapping.
+ */
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * FR-SEL-10: Computes the axis-aligned bounding box for a set of points.
+ */
+export function computeBoundingBox(points: Point[]): BoundingBox {
+  if (points.length === 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  let minX = points[0].x;
+  let maxX = points[0].x;
+  let minY = points[0].y;
+  let maxY = points[0].y;
+
+  for (let i = 1; i < points.length; i++) {
+    const pt = points[i];
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY),
+  };
+}
+
+/**
+ * FR-SEL-10: Expands a bounding box by a given margin, clamped to image dimensions.
+ */
+export function expandBoundingBox(
+  box: BoundingBox,
+  margin: number,
+  clampWidth: number,
+  clampHeight: number,
+): BoundingBox {
+  const minX = Math.max(0, box.x - margin);
+  const minY = Math.max(0, box.y - margin);
+  const maxX = Math.min(clampWidth, box.x + box.width + margin);
+  const maxY = Math.min(clampHeight, box.y + box.height + margin);
+
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY),
+  };
+}
+
+/**
+ * FR-SEL-3: Chaikin corner-cutting smoothing algorithm.
+ * Applies smoothing passes to remove jitter from freehand drawing strokes.
+ */
+export function smoothPath(points: Point[], iterations = 2): Point[] {
+  if (points.length < 3) {
+    return [...points];
+  }
+
+  let smoothed = [...points];
+
+  for (let it = 0; it < iterations; it++) {
+    const next: Point[] = [];
+    const len = smoothed.length;
+
+    for (let i = 0; i < len; i++) {
+      const p0 = smoothed[i];
+      const p1 = smoothed[(i + 1) % len];
+
+      // Q = 0.75 * p0 + 0.25 * p1
+      const q: Point = {
+        x: 0.75 * p0.x + 0.25 * p1.x,
+        y: 0.75 * p0.y + 0.25 * p1.y,
+      };
+
+      // R = 0.25 * p0 + 0.75 * p1
+      const r: Point = {
+        x: 0.25 * p0.x + 0.75 * p1.x,
+        y: 0.25 * p0.y + 0.75 * p1.y,
+      };
+
+      next.push(q, r);
+    }
+    smoothed = next;
+  }
+
+  return smoothed;
+}
+
+/**
+ * FR-SEL-3: Automatically closes a polygon by connecting the last point to the first.
+ */
+export function autoClosePolygon(points: Point[]): Point[] {
+  if (points.length === 0) {
+    return [];
+  }
+  const result = [...points];
+  const first = result[0];
+  const last = result[result.length - 1];
+
+  if (first.x !== last.x || first.y !== last.y) {
+    result.push({ x: first.x, y: first.y });
+  }
+
+  return result;
+}
+
+/**
+ * FR-SEL-3: Determines whether a drawn shape is an accidental tiny gesture (under minDimension px).
+ */
+export function isTinyShape(points: Point[], minDimension = 10): boolean {
+  if (points.length < 2) {
+    return true;
+  }
+  const box = computeBoundingBox(points);
+  return box.width < minDimension && box.height < minDimension;
+}
+
+/**
+ * FR-SEL-6: Creates a 4-point rectangle polygon from start and end points.
+ */
+export function createRectanglePolygon(start: Point, end: Point): Point[] {
+  const minX = Math.min(start.x, end.x);
+  const maxX = Math.max(start.x, end.x);
+  const minY = Math.min(start.y, end.y);
+  const maxY = Math.max(start.y, end.y);
+
+  return [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+    { x: minX, y: minY }, // closed
+  ];
+}
+
+/**
+ * Ray-casting algorithm to test whether a point falls inside a polygon.
+ */
+export function pointInPolygon(point: Point, polygon: Point[]): boolean {
+  if (polygon.length < 3) {
+    return false;
+  }
+
+  let inside = false;
+  const x = point.x;
+  const y = point.y;
+  const len = polygon.length;
+
+  for (let i = 0, j = len - 1; i < len; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+
+    if (intersect) {
+      inside = !inside;
+    }
+  }
+
+  return inside;
+}
+
+/**
+ * Converts CSS pixel point to image (physical) pixels using display scale / zoom.
+ */
+export function cssToImagePoint(
+  point: Point,
+  scaleX: number,
+  scaleY = scaleX,
+): Point {
+  return {
+    x: Math.round(point.x * scaleX),
+    y: Math.round(point.y * scaleY),
+  };
+}
+
+/**
+ * Converts CSS pixel polygon to image (physical) pixels.
+ */
+export function cssToImagePolygon(
+  polygon: Point[],
+  scaleX: number,
+  scaleY = scaleX,
+): Point[] {
+  return polygon.map((pt) => cssToImagePoint(pt, scaleX, scaleY));
+}
+
+/**
+ * Converts CSS bounding box to image (physical) pixels.
+ */
+export function cssToImageBoundingBox(
+  box: BoundingBox,
+  scaleX: number,
+  scaleY = scaleX,
+): BoundingBox {
+  const x = Math.round(box.x * scaleX);
+  const y = Math.round(box.y * scaleY);
+  const width = Math.round(box.width * scaleX);
+  const height = Math.round(box.height * scaleY);
+
+  return { x, y, width, height };
+}
