@@ -88,7 +88,7 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 0.9.3 &middot; Last updated: 2026-12-05</p>
+    <p class="meta">Version 0.10.0 &middot; Last updated: 2026-12-05</p>
 
     <p>
       DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
@@ -127,8 +127,11 @@
         <strong>Image mode &mdash; Ask Claude / Ask ChatGPT / Search Google:</strong> Places the cropped selection
         PNG on your local clipboard and opens <code>https://claude.ai/new</code>, <code>https://chatgpt.com/</code>,
         or <code>https://lens.google.com/</code> in a new tab (if you entered an optional question for Claude or
-        ChatGPT, it is added via <code>?q=&hellip;</code>). DrawSearch never uploads the image directly; you choose
-        whether to press <code>Ctrl+V</code> to paste it on that third-party site.
+        ChatGPT, it is added via <code>?q=&hellip;</code>). Unless you have explicitly granted optional site
+        permission in Settings or Onboarding, DrawSearch does not touch those pages at all and you press
+        <code>Ctrl+V</code> yourself. If you opt in for a site, DrawSearch runs a small local script on that
+        newly opened tab only after you click Ask or Search, strictly to place the image you selected into
+        the chat/upload input — and reads nothing from those pages.
       </li>
       <li>
         <strong>Text mode &mdash; Search Google:</strong> Sends extracted text only when you click in Text mode,
@@ -148,6 +151,7 @@
       <li><strong>offscreen:</strong> Runs the bundled local Tesseract OCR worker in an offscreen document only when you request text extraction.</li>
       <li><strong>clipboardWrite:</strong> Writes cropped selection PNGs (when clicking Ask/Search in Image mode), recognized text, Markdown code blocks, or prompts to your clipboard only when you click an action button.</li>
       <li><strong>storage:</strong> Stores only your default AI destination preference (Claude or ChatGPT) via <code>chrome.storage.sync</code> for the Settings page (toolbar icon &rarr; Options).</li>
+      <li><strong>Optional host permissions (<code>https://claude.ai/*</code>, <code>https://chatgpt.com/*</code>, <code>https://lens.google.com/*</code>):</strong> Never requested automatically on install and never required to use DrawSearch. Granted only per-site if you click Enable in Onboarding or Settings, and used solely after an explicit Ask or Search click to place your cropped image into the input box on that site without reading page data.</li>
     </ul>
 
     <h2>4. Remote Code</h2>

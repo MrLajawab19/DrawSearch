@@ -198,6 +198,65 @@
         color: var(--ok);
         min-height: 18px;
       }
+
+      .attach-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .attach-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+      }
+
+      .attach-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .attach-status {
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .attach-status[data-granted='true'] {
+        color: var(--ok);
+        font-weight: 600;
+      }
+
+      .attach-actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      .btn-secondary {
+        background: transparent;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 7px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .btn-secondary:hover {
+        border-color: var(--accent);
+      }
+
+      [hidden] {
+        display: none !important;
+      }
     </style>
   </head>
   <body>
@@ -247,6 +306,45 @@
           </label>
         </div>
         <div id="save-status" class="save-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <section class="card">
+        <h2>Auto-attach image (Optional)</h2>
+        <p>
+          By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. If you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Search</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>.
+        </p>
+        <div class="attach-list">
+          <div class="attach-row">
+            <div class="attach-meta">
+              <div class="option-title">ChatGPT (<code>chatgpt.com</code>)</div>
+              <div id="attach-status-chatgpt" class="attach-status">Checking...</div>
+            </div>
+            <div class="attach-actions">
+              <button id="attach-enable-chatgpt" class="btn" type="button">Enable</button>
+              <button id="attach-disable-chatgpt" class="btn-secondary" type="button" hidden>Disable</button>
+            </div>
+          </div>
+          <div class="attach-row">
+            <div class="attach-meta">
+              <div class="option-title">Claude (<code>claude.ai</code>)</div>
+              <div id="attach-status-claude" class="attach-status">Checking...</div>
+            </div>
+            <div class="attach-actions">
+              <button id="attach-enable-claude" class="btn" type="button">Enable</button>
+              <button id="attach-disable-claude" class="btn-secondary" type="button" hidden>Disable</button>
+            </div>
+          </div>
+          <div class="attach-row">
+            <div class="attach-meta">
+              <div class="option-title">Google Lens (<code>lens.google.com</code>)</div>
+              <div id="attach-status-google" class="attach-status">Checking...</div>
+            </div>
+            <div class="attach-actions">
+              <button id="attach-enable-google" class="btn" type="button">Enable</button>
+              <button id="attach-disable-google" class="btn-secondary" type="button" hidden>Disable</button>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
 

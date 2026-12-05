@@ -41,6 +41,9 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 ### `storage`
 `storage` (`chrome.storage.sync`) is used solely by the extension Settings page (`options.html`, accessible from right-click toolbar icon -> **Options**) to save and sync the user's single preference: their default AI destination (`Claude` or `ChatGPT`) for the `Enter` key in the optional question box and for **Explain error**. DrawSearch never stores screenshots, cropped images, OCR text, or browsing history in `chrome.storage`.
 
+### `optional_host_permissions` (`https://claude.ai/*`, `https://chatgpt.com/*`, `https://lens.google.com/*`)
+None of these origins are requested at install or listed in required `host_permissions`; DrawSearch works out of the box using clipboard copy plus `Ctrl+V`. When a user explicitly clicks **Enable** for a destination in Onboarding (`onboarding.html`) or Settings (`options.html`), `chrome.permissions.request` grants access solely for that origin so DrawSearch can run `chrome.scripting.executeScript` on the newly opened destination tab **only after the user clicks Ask or Search in Image mode**, and **only to place the selected image file into the composer/upload input**. The injected script reads nothing (no text, cookies, storage, or input values) from those pages, and the user can click **Disable** anytime to revoke it via `chrome.permissions.remove`.
+
 ---
 
 ## Chrome Web Store Privacy & Compliance Dashboard Answers

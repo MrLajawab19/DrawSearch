@@ -203,6 +203,80 @@
         font-size: 13px;
         color: var(--text-muted);
       }
+
+      .attach-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      .attach-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+      }
+
+      .attach-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .attach-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .attach-status {
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .attach-status[data-granted='true'] {
+        color: var(--ok);
+        font-weight: 600;
+      }
+
+      .attach-actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        padding: 7px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .btn-secondary {
+        background: transparent;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 6px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
     </style>
   </head>
   <body>
@@ -276,7 +350,7 @@
             <h3 class="label-click">Sent Only When You Click</h3>
             <ul>
               <li>Nothing leaves your browser automatically.</li>
-              <li>In <strong>Image mode</strong>, clicking Google, Claude, or ChatGPT puts the selection PNG on your clipboard and opens the site (plus an optional <code>?q=</code> question) so you can paste with <kbd>Ctrl+V</kbd>.</li>
+              <li>In <strong>Image mode</strong>, clicking Google, Claude, or ChatGPT puts the selection PNG on your clipboard and opens the site (plus an optional <code>?q=</code> question) so you can paste with <kbd>Ctrl+V</kbd> — or, if you opt in below, places the image into the box for you.</li>
               <li>In <strong>Text mode</strong>, extracted text leaves your device only when you click <strong>Search Google</strong>, <strong>Ask Claude</strong>, <strong>Ask ChatGPT</strong>, or <strong>Explain error</strong>.</li>
               <li>No accounts, no analytics, and no remote scripts.</li>
             </ul>
@@ -285,7 +359,46 @@
       </section>
 
       <section class="card">
-        <h2>4. Pages Chrome Does Not Allow Extensions to Capture</h2>
+        <h2>4. Auto-attach image (Optional)</h2>
+        <p>
+          DrawSearch works without extra site permissions using your clipboard. If you enable a site below, DrawSearch runs a small script on these sites <strong>only after you click Ask or Search</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. You can turn permissions on or off here or in <a href="options.html">Settings</a> anytime.
+        </p>
+        <div class="attach-list">
+          <div class="attach-row">
+            <div class="attach-meta">
+              <div class="attach-title">ChatGPT (<code>chatgpt.com</code>)</div>
+              <div id="attach-status-chatgpt" class="attach-status">Checking...</div>
+            </div>
+            <div class="attach-actions">
+              <button id="attach-enable-chatgpt" class="btn-primary" type="button">Enable</button>
+              <button id="attach-disable-chatgpt" class="btn-secondary" type="button" hidden>Disable</button>
+            </div>
+          </div>
+          <div class="attach-row">
+            <div class="attach-meta">
+              <div class="attach-title">Claude (<code>claude.ai</code>)</div>
+              <div id="attach-status-claude" class="attach-status">Checking...</div>
+            </div>
+            <div class="attach-actions">
+              <button id="attach-enable-claude" class="btn-primary" type="button">Enable</button>
+              <button id="attach-disable-claude" class="btn-secondary" type="button" hidden>Disable</button>
+            </div>
+          </div>
+          <div class="attach-row">
+            <div class="attach-meta">
+              <div class="attach-title">Google Lens (<code>lens.google.com</code>)</div>
+              <div id="attach-status-google" class="attach-status">Checking...</div>
+            </div>
+            <div class="attach-actions">
+              <button id="attach-enable-google" class="btn-primary" type="button">Enable</button>
+              <button id="attach-disable-google" class="btn-secondary" type="button" hidden>Disable</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>5. Pages Chrome Does Not Allow Extensions to Capture</h2>
         <ul>
           <li>Browser internal pages such as <code>chrome://settings</code>, <code>chrome://extensions</code>, and <code>devtools://</code>.</li>
           <li>The Chrome Web Store (<code>chromewebstore.google.com</code>).</li>

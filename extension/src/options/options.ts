@@ -1,3 +1,4 @@
+import { initAutoAttachPermissionsUi } from '../shared/autoAttachUi';
 import { type AiDestinationId } from '../shared/destinations';
 import { resolveCaptureShortcut } from '../shared/onboarding';
 import {
@@ -75,3 +76,4 @@ function initShortcutButton(): void {
 void loadShortcutDisplay();
 void initDefaultAiSelector();
 initShortcutButton();
+initAutoAttachPermissionsUi();

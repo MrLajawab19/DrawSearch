@@ -1,6 +1,17 @@
+import { attachImageToPage } from '../shared/attachScript';
+import {
+  getAttachTarget,
+  planImageDestinationAction,
+  TAB_LOAD_TIMEOUT_MS,
+} from '../shared/attachTargets';
+import {
+  buildAiImageDestinationLink,
+  DESTINATION_URLS,
+} from '../shared/destinations';
 import {
   getUnsupportedCaptureReason,
   type ExtensionMessage,
+  type ImageDestinationResponse,
   type OcrMessageResponse,
   type OpenCaptureResponse,
   type OpenTabResponse,
@@ -228,12 +239,69 @@ chrome.windows.onRemoved.addListener((windowId) => {
   }
 });
 
+/**
+ * Waits up to timeoutMs for a newly opened tab to reach status === 'complete'.
+ */
+function waitForTabComplete(tabId: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const cleanup = () => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      clearTimeout(timerId);
+    };
+
+    const finish = (loaded: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(loaded);
+    };
+
+    const onUpdated = (
+      updatedTabId: number,
+      changeInfo: chrome.tabs.TabChangeInfo,
+    ) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') {
+        finish(true);
+      }
+    };
+
+    const onRemoved = (removedTabId: number) => {
+      if (removedTabId === tabId) {
+        finish(false);
+      }
+    };
+
+    const timerId = setTimeout(() => finish(false), timeoutMs);
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+
+    void chrome.tabs
+      .get(tabId)
+      .then((tab) => {
+        if (tab?.status === 'complete') {
+          finish(true);
+        }
+      })
+      .catch(() => {
+        finish(false);
+      });
+  });
+}
+
 // FR-OCR-1, NFR-PR-1, FR-SRC-1, FR-AI-1: Relay OCR requests and open destination tabs
 chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
     _sender,
-    sendResponse: (response: OcrMessageResponse | OpenTabResponse) => void,
+    sendResponse: (
+      response: OcrMessageResponse | OpenTabResponse | ImageDestinationResponse,
+    ) => void,
   ) => {
     if (!('target' in message) || message.target !== 'background') {
       return false;
@@ -277,6 +345,93 @@ chrome.runtime.onMessage.addListener(
         } catch (err) {
           const errorMsg = err instanceof Error ? err.message : String(err);
           console.error('[DrawSearch Extension] Failed to open tab:', errorMsg);
+          sendResponse({ ok: false, error: errorMsg });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === 'DRAWSEARCH_OPEN_OPTIONS') {
+      (async () => {
+        try {
+          await chrome.runtime.openOptionsPage();
+          sendResponse({ ok: true });
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          sendResponse({ ok: false, error: errorMsg });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === 'DRAWSEARCH_IMAGE_DESTINATION') {
+      (async () => {
+        try {
+          const target = getAttachTarget(message.destination);
+          const targetUrl =
+            message.destination === 'google'
+              ? DESTINATION_URLS.googleLensUrl
+              : buildAiImageDestinationLink(
+                  message.destination,
+                  message.question,
+                ).url;
+
+          const parsed = new URL(targetUrl);
+          if (parsed.protocol !== 'https:') {
+            throw new Error(
+              `Refusing non-HTTPS destination URL: ${parsed.protocol}`,
+            );
+          }
+
+          let hasPermission = false;
+          try {
+            hasPermission = await chrome.permissions.contains({
+              origins: [target.originPattern],
+            });
+          } catch {
+            hasPermission = false;
+          }
+
+          const plan = planImageDestinationAction(
+            message.destination,
+            hasPermission,
+          );
+          const createdTab = await chrome.tabs.create({ url: targetUrl });
+          const tabId = createdTab?.id;
+
+          if (!plan.runAutoAttach || typeof tabId !== 'number') {
+            sendResponse({ ok: true, autoAttachAttempted: false });
+            return;
+          }
+
+          sendResponse({ ok: true, autoAttachAttempted: true });
+
+          const loaded = await waitForTabComplete(tabId, TAB_LOAD_TIMEOUT_MS);
+          if (!loaded) {
+            console.warn(
+              `[DrawSearch Extension] Tab ${tabId} did not finish loading within 20s for ${target.label}.`,
+            );
+            return;
+          }
+
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId },
+              func: attachImageToPage,
+              args: [message.destination, message.dataUrl, target],
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn(
+              `[DrawSearch Extension] Auto-attach skipped/failed on ${target.label}: ${msg}`,
+            );
+          }
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          console.error(
+            '[DrawSearch Extension] Image destination flow failed:',
+            errorMsg,
+          );
           sendResponse({ ok: false, error: errorMsg });
         }
       })();

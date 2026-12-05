@@ -5,10 +5,8 @@ import {
 } from '../shared/codeClean';
 import {
   buildAiDestinationLink,
-  buildAiImageDestinationLink,
   buildGoogleSearchUrl,
   DEFAULT_AI_DESTINATION,
-  DESTINATION_URLS,
   getDestinationLabel,
   IMAGE_COPIED_PASTE_MESSAGE,
   IMAGE_MODE_CLOSE_DELAY_MS,
@@ -30,6 +28,7 @@ import {
 import { reconstructVisualLayout, type OcrWord } from '../shared/layout';
 import type {
   ExtensionMessage,
+  ImageDestinationResponse,
   OcrMessageResponse,
   OpenCaptureResponse,
   OpenTabResponse,
@@ -66,6 +65,8 @@ class DrawSearchOverlay {
   private ocrTimingText: HTMLDivElement | null = null;
   private backToImageBtn: HTMLButtonElement | null = null;
   private pasteNoticeEl: HTMLDivElement | null = null;
+  private pasteNoticeTextEl: HTMLSpanElement | null = null;
+  private turnOnAutoAttachBtn: HTMLButtonElement | null = null;
   private codeControlsRow: HTMLDivElement | null = null;
   private codeBadgeEl: HTMLSpanElement | null = null;
   private codeChangesEl: HTMLSpanElement | null = null;
@@ -162,7 +163,10 @@ class DrawSearchOverlay {
           </div>
           <button id="back-to-image-btn" class="link-btn back-link-btn hidden" type="button">Back to image</button>
         </div>
-        <div id="paste-notice" class="paste-notice hidden" role="status"></div>
+        <div id="paste-notice" class="paste-notice hidden" role="status">
+          <span id="paste-notice-text"></span>
+          <button id="turn-on-auto-attach-btn" class="link-btn auto-attach-link hidden" type="button">Turn on auto-attach</button>
+        </div>
         <div id="code-controls-row" class="code-controls-row hidden">
           <div class="code-meta-left">
             <span id="code-badge" class="code-badge hidden">Code detected</span>
@@ -244,6 +248,12 @@ class DrawSearchOverlay {
     this.pasteNoticeEl = shadow.getElementById(
       'paste-notice',
     ) as HTMLDivElement | null;
+    this.pasteNoticeTextEl = shadow.getElementById(
+      'paste-notice-text',
+    ) as HTMLSpanElement | null;
+    this.turnOnAutoAttachBtn = shadow.getElementById(
+      'turn-on-auto-attach-btn',
+    ) as HTMLButtonElement | null;
     this.codeControlsRow = shadow.getElementById(
       'code-controls-row',
     ) as HTMLDivElement | null;
@@ -409,6 +419,8 @@ class DrawSearchOverlay {
     this.ocrTimingText = null;
     this.backToImageBtn = null;
     this.pasteNoticeEl = null;
+    this.pasteNoticeTextEl = null;
+    this.turnOnAutoAttachBtn = null;
     this.codeControlsRow = null;
     this.codeBadgeEl = null;
     this.codeChangesEl = null;
@@ -534,8 +546,13 @@ class DrawSearchOverlay {
       this.resultPanel.classList.add('hidden');
     }
     if (this.pasteNoticeEl) {
-      this.pasteNoticeEl.textContent = '';
       this.pasteNoticeEl.classList.add('hidden');
+    }
+    if (this.pasteNoticeTextEl) {
+      this.pasteNoticeTextEl.textContent = '';
+    }
+    if (this.turnOnAutoAttachBtn) {
+      this.turnOnAutoAttachBtn.classList.add('hidden');
     }
     if (this.questionInput) {
       this.questionInput.value = '';
@@ -738,11 +755,16 @@ class DrawSearchOverlay {
     this.resultPanel.style.top = `${Math.round(y)}px`;
   }
 
-  private showPasteNotice(message: string): void {
+  private showPasteNotice(message: string, showAutoAttachLink: boolean): void {
     if (!this.pasteNoticeEl) {
       return;
     }
-    this.pasteNoticeEl.textContent = message;
+    if (this.pasteNoticeTextEl) {
+      this.pasteNoticeTextEl.textContent = message;
+    }
+    if (this.turnOnAutoAttachBtn) {
+      this.turnOnAutoAttachBtn.classList.toggle('hidden', !showAutoAttachLink);
+    }
     this.pasteNoticeEl.classList.remove('hidden');
   }
 
@@ -750,7 +772,12 @@ class DrawSearchOverlay {
     if (!this.pasteNoticeEl) {
       return;
     }
-    this.pasteNoticeEl.textContent = '';
+    if (this.pasteNoticeTextEl) {
+      this.pasteNoticeTextEl.textContent = '';
+    }
+    if (this.turnOnAutoAttachBtn) {
+      this.turnOnAutoAttachBtn.classList.add('hidden');
+    }
     this.pasteNoticeEl.classList.add('hidden');
   }
 
@@ -1183,14 +1210,17 @@ class DrawSearchOverlay {
     }
   }
 
-  private writeSelectionPngToClipboard(): Promise<void> {
+  private buildSelectionPngPayload(): {
+    dataUrl: string;
+    clipboardPromise: Promise<void>;
+  } {
     const { physicalBoundingBox } = this.selectionState;
     if (
       !this.selectionState.active ||
       physicalBoundingBox.width <= 0 ||
       physicalBoundingBox.height <= 0
     ) {
-      return Promise.reject(new Error('No active rectangle selection to copy.'));
+      throw new Error('No active rectangle selection.');
     }
 
     const imgCanvas = document.createElement('canvas');
@@ -1200,9 +1230,10 @@ class DrawSearchOverlay {
     if (!this.drawPlainRectangleToCanvas(imgCanvas)) {
       imgCanvas.width = 0;
       imgCanvas.height = 0;
-      return Promise.reject(new Error('Failed to crop rectangle selection.'));
+      throw new Error('Failed to crop rectangle selection.');
     }
 
+    const dataUrl = imgCanvas.toDataURL('image/png');
     const blobPromise = new Promise<Blob>((resolve, reject) => {
       imgCanvas.toBlob((blob) => {
         imgCanvas.width = 0;
@@ -1215,9 +1246,11 @@ class DrawSearchOverlay {
       }, 'image/png');
     });
 
-    return navigator.clipboard.write([
+    const clipboardPromise = navigator.clipboard.write([
       new ClipboardItem({ 'image/png': blobPromise }),
     ]);
+
+    return { dataUrl, clipboardPromise };
   }
 
   private copyExtractedText = async (): Promise<void> => {
@@ -1278,22 +1311,36 @@ class DrawSearchOverlay {
       return;
     }
 
-    // Must start clipboard write synchronously inside click handler
-    const clipboardPromise = this.writeSelectionPngToClipboard();
-
-    const targetUrl =
-      destinationId === 'google'
-        ? DESTINATION_URLS.googleLensUrl
-        : buildAiImageDestinationLink(
-            destinationId,
-            this.questionInput?.value ?? '',
-          ).url;
-
     try {
+      // Must copy PNG to clipboard synchronously inside click handler
+      const { dataUrl, clipboardPromise } = this.buildSelectionPngPayload();
       await clipboardPromise;
-      await this.openDestinationTab(targetUrl);
-      this.showPasteNotice(IMAGE_COPIED_PASTE_MESSAGE);
-      this.scheduleClose(IMAGE_MODE_CLOSE_DELAY_MS);
+
+      const res = await chrome.runtime.sendMessage<
+        ExtensionMessage,
+        ImageDestinationResponse
+      >({
+        target: 'background',
+        type: 'DRAWSEARCH_IMAGE_DESTINATION',
+        destination: destinationId,
+        question: this.questionInput?.value ?? '',
+        dataUrl,
+      });
+
+      if (!res?.ok) {
+        throw new Error(res?.error || 'Failed to open destination tab');
+      }
+
+      if (res.autoAttachAttempted) {
+        this.showPasteNotice(
+          `Opening ${getDestinationLabel(destinationId)} to attach image...`,
+          false,
+        );
+        this.scheduleClose(1200);
+      } else {
+        this.showPasteNotice(IMAGE_COPIED_PASTE_MESSAGE, true);
+        this.scheduleClose(IMAGE_MODE_CLOSE_DELAY_MS);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (this.ocrStatusText) {
@@ -1303,6 +1350,18 @@ class DrawSearchOverlay {
         this.ocrTimingText.textContent = message;
       }
     }
+  };
+
+  private onTurnOnAutoAttachClick = (): void => {
+    this.clearScheduledClose();
+    void chrome.runtime
+      .sendMessage<ExtensionMessage, OpenTabResponse>({
+        target: 'background',
+        type: 'DRAWSEARCH_OPEN_OPTIONS',
+      })
+      .finally(() => {
+        this.close();
+      });
   };
 
   private handleSearchGoogleText = async (): Promise<void> => {
@@ -1707,6 +1766,10 @@ class DrawSearchOverlay {
     this.cleanupToggle?.addEventListener('change', this.onCleanupToggleChange);
     this.showOriginalBtn?.addEventListener('click', this.onShowOriginalClick);
     this.backToImageBtn?.addEventListener('click', this.returnToImageMode);
+    this.turnOnAutoAttachBtn?.addEventListener(
+      'click',
+      this.onTurnOnAutoAttachClick,
+    );
 
     this.selectTextBtn?.addEventListener('click', this.onSelectTextClick);
     this.copyBtn?.addEventListener('click', this.onCopyClick);
@@ -1767,6 +1830,10 @@ class DrawSearchOverlay {
       this.onShowOriginalClick,
     );
     this.backToImageBtn?.removeEventListener('click', this.returnToImageMode);
+    this.turnOnAutoAttachBtn?.removeEventListener(
+      'click',
+      this.onTurnOnAutoAttachClick,
+    );
 
     this.selectTextBtn?.removeEventListener('click', this.onSelectTextClick);
     this.copyBtn?.removeEventListener('click', this.onCopyClick);

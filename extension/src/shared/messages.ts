@@ -2,6 +2,7 @@
  * Shared message contracts and URL restriction checks for the Chrome extension.
  */
 
+import type { ActionDestinationId } from './destinations';
 import type { OcrWord } from './layout';
 
 export type ExtensionMessage =
@@ -21,6 +22,27 @@ export type ExtensionMessage =
       target: 'background';
       type: 'DRAWSEARCH_OPEN_TAB';
       url: string;
+    }
+  | {
+      target: 'background';
+      type: 'DRAWSEARCH_IMAGE_DESTINATION';
+      destination: ActionDestinationId;
+      question: string;
+      dataUrl: string;
+    }
+  | {
+      target: 'background';
+      type: 'DRAWSEARCH_OPEN_OPTIONS';
+    };
+
+export type ImageDestinationResponse =
+  | {
+      ok: true;
+      autoAttachAttempted: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
     };
 
 export interface ToggleOffResponse {
