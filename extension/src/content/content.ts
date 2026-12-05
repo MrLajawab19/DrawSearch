@@ -1311,10 +1311,18 @@ class DrawSearchOverlay {
       return;
     }
 
+    const clickAtMs = Date.now();
+
     try {
       // Must copy PNG to clipboard synchronously inside click handler
       const { dataUrl, clipboardPromise } = this.buildSelectionPngPayload();
       await clipboardPromise;
+      const clipboardMs = Date.now() - clickAtMs;
+
+      console.log(
+        `[DrawSearch][attach][t] clipboard write finished +${clipboardMs}ms`,
+        { destination: destinationId },
+      );
 
       const res = await chrome.runtime.sendMessage<
         ExtensionMessage,
@@ -1325,6 +1333,8 @@ class DrawSearchOverlay {
         destination: destinationId,
         question: this.questionInput?.value ?? '',
         dataUrl,
+        clickAtMs,
+        clipboardMs,
       });
 
       if (!res?.ok) {

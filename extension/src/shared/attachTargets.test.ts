@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ATTACH_DETECT_TIMEOUT_MS,
   ATTACH_TARGETS,
+  buildAttachmentCheckSelectors,
   decodeDataUrlToBytes,
+  formatAttachTimingSummary,
+  GENERIC_ATTACHMENT_SELECTORS,
   getAttachTarget,
   getOriginPatternForDestination,
   getPermissionsToRemoveOnDisable,
   getRequestPermissionsPayload,
+  hasNewAttachmentCount,
   planImageDestinationAction,
 } from './attachTargets';
 
@@ -106,5 +111,52 @@ describe('attachTargets: permission decision logic', () => {
       showEnableAutoAttachLink: true,
       originPattern: 'https://lens.google.com/*',
     });
+  });
+});
+
+describe('attachTargets: fast count-based detection & timing summary formatting', () => {
+  it('uses a 1200ms hard detection limit and detects increases cleanly across re-checks', () => {
+    expect(ATTACH_DETECT_TIMEOUT_MS).toBe(1200);
+    expect(hasNewAttachmentCount(2, 2)).toBe(false);
+    expect(hasNewAttachmentCount(2, 3)).toBe(true);
+
+    const selectors = buildAttachmentCheckSelectors(ATTACH_TARGETS.chatgpt);
+    for (const generic of GENERIC_ATTACHMENT_SELECTORS) {
+      expect(selectors).toContain(generic);
+    }
+    expect(selectors).toContain('form img');
+  });
+
+  it('formats a single copyable [DrawSearch][attach][t] SUMMARY line with all stage timings', () => {
+    const line = formatAttachTimingSummary({
+      destination: 'chatgpt',
+      ok: true,
+      method: 'execCommand-paste',
+      clipboardMs: 14,
+      tabCreatedMs: 32,
+      firstUpdateMs: 95,
+      firstUpdateStatus: 'loading',
+      firstCompleteMs: 1420,
+      executeStartMs: 102,
+      composerFoundMs: 640,
+      methodResults: [
+        { method: 'execCommand-paste', startMs: 642, endMs: 790, ok: true },
+      ],
+      successDetectedMs: 790,
+      executeEndMs: 795,
+      totalMs: 795,
+    });
+
+    expect(line).toContain('[DrawSearch][attach][t] SUMMARY');
+    expect(line).toContain('dest=chatgpt');
+    expect(line).toContain('ok=true');
+    expect(line).toContain('total=795ms');
+    expect(line).toContain('clipboard=14ms');
+    expect(line).toContain('tabCreated=32ms');
+    expect(line).toContain('firstUpdate=95ms(loading)');
+    expect(line).toContain('injectStart=102ms');
+    expect(line).toContain('composerFound=640ms');
+    expect(line).toContain('methods=[execCommand-paste:642->790ms(ok)]');
+    expect(line).toContain('attachedAt=790ms');
   });
 });

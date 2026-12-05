@@ -27,9 +27,17 @@ export interface AttachTargetConfig {
 }
 
 export const ATTACH_WAIT_TIMEOUT_MS = 15000;
-export const ATTACH_DETECT_TIMEOUT_MS = 3000;
+export const ATTACH_DETECT_TIMEOUT_MS = 1200;
 export const TAB_ATTACH_WINDOW_MS = 20000;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
+
+export const GENERIC_ATTACHMENT_SELECTORS = [
+  'img',
+  'canvas',
+  'video',
+  'img[src^="blob:"]',
+  'img[src^="data:"]',
+] as const;
 
 export const ATTACH_TARGETS: Record<ActionDestinationId, AttachTargetConfig> = {
   chatgpt: {
@@ -175,4 +183,101 @@ export function planImageDestinationAction(
     showEnableAutoAttachLink: !canAutoAttach,
     originPattern: getOriginPatternForDestination(destination),
   };
+}
+
+/**
+ * Combines generic attachment element selectors with site-specific selectors,
+ * preserving order without duplicates.
+ */
+export function buildAttachmentCheckSelectors(
+  target: Pick<AttachTargetConfig, 'attachmentSelectors'>,
+): string[] {
+  return Array.from(
+    new Set<string>([
+      ...GENERIC_ATTACHMENT_SELECTORS,
+      ...target.attachmentSelectors,
+    ]),
+  );
+}
+
+/**
+ * Pure count comparison used both after MutationObserver trigger and for the
+ * pre-next-method re-check so a late-arriving attachment prevents running
+ * duplicate fallback methods.
+ */
+export function hasNewAttachmentCount(
+  beforeCount: number,
+  afterCount: number,
+): boolean {
+  return afterCount > beforeCount;
+}
+
+export interface AttachStageTimings {
+  destination: ActionDestinationId;
+  ok: boolean;
+  method?: string;
+  clipboardMs?: number;
+  tabCreatedMs?: number;
+  firstUpdateMs?: number;
+  firstUpdateStatus?: string;
+  firstCompleteMs?: number;
+  executeStartMs?: number;
+  executeEndMs?: number;
+  composerFoundMs?: number;
+  methodResults?: Array<{
+    method: string;
+    startMs: number;
+    endMs: number;
+    ok: boolean;
+  }>;
+  successDetectedMs?: number;
+  totalMs: number;
+}
+
+export function formatAttachTimingSummary(summary: AttachStageTimings): string {
+  const parts: string[] = [
+    `dest=${summary.destination}`,
+    `ok=${summary.ok}`,
+    `total=${Math.round(summary.totalMs)}ms`,
+  ];
+
+  if (summary.method) {
+    parts.push(`method=${summary.method}`);
+  }
+  if (typeof summary.clipboardMs === 'number') {
+    parts.push(`clipboard=${Math.round(summary.clipboardMs)}ms`);
+  }
+  if (typeof summary.tabCreatedMs === 'number') {
+    parts.push(`tabCreated=${Math.round(summary.tabCreatedMs)}ms`);
+  }
+  if (typeof summary.firstUpdateMs === 'number') {
+    const st = summary.firstUpdateStatus ? `(${summary.firstUpdateStatus})` : '';
+    parts.push(`firstUpdate=${Math.round(summary.firstUpdateMs)}ms${st}`);
+  }
+  if (typeof summary.firstCompleteMs === 'number') {
+    parts.push(`complete=${Math.round(summary.firstCompleteMs)}ms`);
+  }
+  if (typeof summary.executeStartMs === 'number') {
+    parts.push(`injectStart=${Math.round(summary.executeStartMs)}ms`);
+  }
+  if (typeof summary.composerFoundMs === 'number') {
+    parts.push(`composerFound=${Math.round(summary.composerFoundMs)}ms`);
+  }
+  if (summary.methodResults && summary.methodResults.length > 0) {
+    const methodStr = summary.methodResults
+      .map(
+        (m) =>
+          `${m.method}:${Math.round(m.startMs)}->${Math.round(m.endMs)}ms(${m.ok ? 'ok' : 'miss'})`,
+      )
+      .join(',');
+    parts.push(`methods=[${methodStr}]`);
+  }
+  if (typeof summary.successDetectedMs === 'number') {
+    parts.push(`attachedAt=${Math.round(summary.successDetectedMs)}ms`);
+  }
+  if (typeof summary.executeEndMs === 'number') {
+    parts.push(`injectEnd=${Math.round(summary.executeEndMs)}ms`);
+  }
+
+  return `[DrawSearch][attach][t] SUMMARY ${parts.join(' ')}`;
 }

@@ -1,5 +1,5 @@
 /**
- * Self-contained page injection script for optional image auto-attach.
+ * Self-contained page injection script for fast, optional image auto-attach.
  * IMPORTANT: attachImageToPage is serialized via chrome.scripting.executeScript({ func }),
  * so it MUST NOT reference any imported runtime values or outer module variables.
  * It NEVER reads clipboard contents via navigator.clipboard.read* and NEVER reads
@@ -9,10 +9,20 @@
 import type { AttachTargetConfig } from './attachTargets';
 import type { ActionDestinationId } from './destinations';
 
+export interface MethodTimingEntry {
+  method: string;
+  startMs: number;
+  endMs: number;
+  ok: boolean;
+}
+
 export interface AttachImageResult {
   ok: boolean;
   method: 'execCommand-paste' | 'file-input' | 'simulated-paste' | 'drop' | 'none';
   reason?: string;
+  composerFoundMs?: number;
+  successDetectedMs?: number;
+  methodResults?: MethodTimingEntry[];
 }
 
 export async function attachImageToPage(
@@ -20,27 +30,41 @@ export async function attachImageToPage(
   dataUrl: string,
   siteConfigArg?: AttachTargetConfig,
   attemptNumber = 1,
-  runId = '',
+  clickAtMs?: number,
 ): Promise<AttachImageResult> {
-  const log = (...args: unknown[]) => {
-    console.log('[DrawSearch][attach]', `attempt=${attemptNumber}`, ...args);
+  const t0 = typeof clickAtMs === 'number' ? clickAtMs : Date.now();
+  const elapsed = () => Date.now() - t0;
+  const tlog = (stage: string, extra?: Record<string, unknown>) => {
+    if (extra) {
+      console.log(
+        `[DrawSearch][attach][t] attempt=${attemptNumber} ${stage} +${elapsed()}ms`,
+        extra,
+      );
+    } else {
+      console.log(
+        `[DrawSearch][attach][t] attempt=${attemptNumber} ${stage} +${elapsed()}ms`,
+      );
+    }
   };
 
-  // Per-tab / per-run guard inside the page against overlapping SPA re-renders
+  // Window-level per-tab guard + single-transfer dataUrl cache inside page
   const globalWindow = window as unknown as {
-    __drawsearchAttachedRuns?: Record<string, boolean>;
+    __drawsearchImageAttached?: boolean;
+    __drawsearchPendingDataUrl?: string;
   };
-  if (runId && globalWindow.__drawsearchAttachedRuns?.[runId]) {
-    log('in-page guard: already attached for run', runId);
+  if (globalWindow.__drawsearchImageAttached) {
+    tlog('window-guard already attached');
     return { ok: true, method: 'none', reason: 'Already attached in page' };
   }
 
+  const resolvedDataUrl = dataUrl || globalWindow.__drawsearchPendingDataUrl || '';
+  if (dataUrl) {
+    globalWindow.__drawsearchPendingDataUrl = dataUrl;
+  }
+
   const markAttachedInPage = () => {
-    if (!runId) return;
-    if (!globalWindow.__drawsearchAttachedRuns) {
-      globalWindow.__drawsearchAttachedRuns = {};
-    }
-    globalWindow.__drawsearchAttachedRuns[runId] = true;
+    globalWindow.__drawsearchImageAttached = true;
+    delete globalWindow.__drawsearchPendingDataUrl;
   };
 
   const showToast = (message: string, isSuccess: boolean): void => {
@@ -94,18 +118,6 @@ export async function attachImageToPage(
     }
   };
 
-  const failAndToast = (
-    reason: string,
-  ): AttachImageResult => {
-    log('failed overall:', reason);
-    showToast(
-      `Auto-attach failed: ${reason}. Image copied. Press Ctrl+V.`,
-      false,
-    );
-    return { ok: false, method: 'none', reason };
-  };
-
-  // Inline defaults mirror src/shared/attachTargets.ts so 2-arg calls remain self-contained
   const defaultConfigs: Record<ActionDestinationId, AttachTargetConfig> = {
     chatgpt: {
       id: 'chatgpt',
@@ -120,7 +132,7 @@ export async function attachImageToPage(
         'div[role="progressbar"]',
       ],
       waitTimeoutMs: 15000,
-      detectTimeoutMs: 3000,
+      detectTimeoutMs: 1200,
     },
     claude: {
       id: 'claude',
@@ -138,7 +150,7 @@ export async function attachImageToPage(
         '[data-testid*="attachment"]',
       ],
       waitTimeoutMs: 15000,
-      detectTimeoutMs: 3000,
+      detectTimeoutMs: 1200,
     },
     google: {
       id: 'google',
@@ -148,43 +160,62 @@ export async function attachImageToPage(
       fileInputSelectors: ['input[type="file"]'],
       attachmentSelectors: ['img[src^="blob:"]', 'img[src^="data:"]'],
       waitTimeoutMs: 15000,
-      detectTimeoutMs: 3000,
+      detectTimeoutMs: 1200,
     },
   };
 
   const config = siteConfigArg ?? defaultConfigs[destination];
   if (!config) {
-    return failAndToast('unsupported destination');
+    const reason = 'unsupported destination';
+    tlog('failed', { reason });
+    showToast(
+      `Auto-attach failed: ${reason}. Image copied. Press Ctrl+V.`,
+      false,
+    );
+    return { ok: false, method: 'none', reason };
   }
 
-  log('starting in page', {
-    destination,
-    composerSelectors: config.composerSelectors,
-    fileInputSelectors: config.fileInputSelectors,
-  });
+  const detectLimitMs = Math.min(config.detectTimeoutMs || 1200, 1200);
+  const methodResults: MethodTimingEntry[] = [];
 
-  let file: File;
-  try {
-    const commaIdx = dataUrl.indexOf(',');
-    if (!dataUrl.startsWith('data:') || commaIdx === -1) {
-      throw new Error('Invalid data URL');
+  const failAndToast = (
+    reason: string,
+    composerFoundMs?: number,
+  ): AttachImageResult => {
+    tlog('failed overall', { reason, methodResults });
+    showToast(
+      `Auto-attach failed: ${reason}. Image copied. Press Ctrl+V.`,
+      false,
+    );
+    return {
+      ok: false,
+      method: 'none',
+      reason,
+      composerFoundMs,
+      methodResults,
+    };
+  };
+
+  const buildFileFromDataUrl = (): File | null => {
+    if (!resolvedDataUrl) {
+      return null;
     }
-    const header = dataUrl.slice(5, commaIdx);
-    const base64 = dataUrl.slice(commaIdx + 1);
+    const commaIdx = resolvedDataUrl.indexOf(',');
+    if (!resolvedDataUrl.startsWith('data:') || commaIdx === -1) {
+      return null;
+    }
+    const header = resolvedDataUrl.slice(5, commaIdx);
+    const base64 = resolvedDataUrl.slice(commaIdx + 1);
     const mimeType = header.split(';')[0] || 'image/png';
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    file = new File([bytes], 'drawsearch-selection.png', { type: mimeType });
-  } catch (err) {
-    return failAndToast(
-      err instanceof Error ? err.message : 'failed to decode image',
-    );
-  }
+    return new File([bytes], 'drawsearch-selection.png', { type: mimeType });
+  };
 
-  const isVisibleAndEnabledForPaste = (el: Element): boolean => {
+  const isVisibleEnabledFocusable = (el: Element): boolean => {
     if (
       el instanceof HTMLInputElement &&
       el.type.toLowerCase() === 'file'
@@ -222,6 +253,19 @@ export async function attachImageToPage(
       return true;
     }
 
+    if (!(el instanceof HTMLElement)) {
+      return false;
+    }
+
+    const isFocusable =
+      el.isContentEditable ||
+      el.tagName === 'TEXTAREA' ||
+      el.tagName === 'INPUT' ||
+      el.tabIndex >= 0;
+    if (!isFocusable) {
+      return false;
+    }
+
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && el.getClientRects().length > 0;
   };
@@ -230,7 +274,7 @@ export async function attachImageToPage(
     for (const sel of config.composerSelectors) {
       const matches = document.querySelectorAll(sel);
       for (const match of matches) {
-        if (isVisibleAndEnabledForPaste(match)) {
+        if (isVisibleEnabledFocusable(match)) {
           return { el: match, selector: sel };
         }
       }
@@ -248,7 +292,8 @@ export async function attachImageToPage(
     return null;
   };
 
-  const waitForComposerOrFileInput = (
+  // Wait via MutationObserver on documentElement + 100ms fallback timer
+  const waitForComposer = (
     timeoutMs: number,
   ): Promise<{ composer: Element | null; selector: string | null }> => {
     const immediate = findVisibleComposer();
@@ -297,34 +342,59 @@ export async function attachImageToPage(
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['style', 'class', 'hidden', 'disabled', 'aria-disabled'],
         });
       }
-      pollId = window.setInterval(check, 250);
+      pollId = window.setInterval(check, 100);
       timerId = window.setTimeout(() => finish(null, null), timeoutMs);
     });
   };
 
-  const countAttachments = (): number => {
+  const resolveAttachmentContainer = (composer: Element | null): Element => {
+    if (!composer || composer === document.body) {
+      return document.body || document.documentElement;
+    }
+    return (
+      composer.closest(
+        'form, fieldset, [data-testid*="composer"], [role="dialog"]',
+      ) ||
+      composer.parentElement?.parentElement ||
+      composer.parentElement ||
+      document.body ||
+      document.documentElement
+    );
+  };
+
+  const countSelectors = Array.from(
+    new Set<string>([
+      'img',
+      'canvas',
+      'video',
+      'img[src^="blob:"]',
+      'img[src^="data:"]',
+      ...config.attachmentSelectors,
+    ]),
+  );
+
+  const countAttachmentsInContainer = (container: Element): number => {
     let total = 0;
-    for (const sel of config.attachmentSelectors) {
-      total += document.querySelectorAll(sel).length;
+    for (const sel of countSelectors) {
+      total += container.querySelectorAll(sel).length;
     }
     return total;
   };
 
   const waitForAttachmentIncrease = (
+    container: Element,
     baselineCount: number,
     timeoutMs: number,
   ): Promise<boolean> => {
-    if (countAttachments() > baselineCount) {
+    if (countAttachmentsInContainer(container) > baselineCount) {
       return Promise.resolve(true);
     }
 
     return new Promise((resolve) => {
       let settled = false;
       let observer: MutationObserver | null = null;
-      let pollId: number | null = null;
       let timerId: number | null = null;
 
       const finish = (detected: boolean) => {
@@ -333,9 +403,6 @@ export async function attachImageToPage(
         }
         settled = true;
         observer?.disconnect();
-        if (pollId !== null) {
-          window.clearInterval(pollId);
-        }
         if (timerId !== null) {
           window.clearTimeout(timerId);
         }
@@ -343,17 +410,19 @@ export async function attachImageToPage(
       };
 
       const check = () => {
-        if (countAttachments() > baselineCount) {
+        if (countAttachmentsInContainer(container) > baselineCount) {
           finish(true);
         }
       };
 
-      const root = document.body || document.documentElement;
-      if (root && typeof MutationObserver !== 'undefined') {
+      if (typeof MutationObserver !== 'undefined') {
         observer = new MutationObserver(check);
-        observer.observe(root, { childList: true, subtree: true, attributes: true });
+        observer.observe(container, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+        });
       }
-      pollId = window.setInterval(check, 150);
       timerId = window.setTimeout(() => finish(false), timeoutMs);
     });
   };
@@ -378,201 +447,322 @@ export async function attachImageToPage(
     }
   };
 
-  const buildDataTransfer = (): DataTransfer => {
-    const dt = new DataTransfer();
-    dt.items.add(file);
-    return dt;
-  };
-
-  const { composer, selector } = await waitForComposerOrFileInput(
-    config.waitTimeoutMs,
-  );
+  const { composer, selector } = await waitForComposer(config.waitTimeoutMs);
+  const composerFoundMs = composer ? elapsed() : undefined;
   const initialFileInput = findAnyFileInput();
 
-  log('target resolution complete', {
-    foundComposerSelector: selector,
-    hasFileInput: initialFileInput !== null,
-  });
+  if (composer) {
+    tlog('composer found', { selector });
+  } else {
+    tlog('composer wait timed out', {
+      hasFileInput: initialFileInput !== null,
+    });
+  }
 
   if (!composer && !initialFileInput) {
     return failAndToast('composer not found within 15s');
   }
 
+  const container = resolveAttachmentContainer(composer);
   const failures: string[] = [];
 
+  const succeed = (
+    method: AttachImageResult['method'],
+    beforeCount: number,
+  ): AttachImageResult => {
+    const detectedAt = elapsed();
+    markAttachedInPage();
+    tlog('success detected', {
+      method,
+      afterCount: countAttachmentsInContainer(container),
+      beforeCount,
+    });
+    showToast('DrawSearch: image attached', true);
+    return {
+      ok: true,
+      method,
+      composerFoundMs,
+      successDetectedMs: detectedAt,
+      methodResults,
+    };
+  };
+
+  // Lazy File construction only needed if Method 1 fails
+  let cachedFile: File | null | undefined;
+  const getFile = (): File | null => {
+    if (cachedFile === undefined) {
+      cachedFile = buildFileFromDataUrl();
+    }
+    return cachedFile;
+  };
+
+  const buildDataTransfer = (): DataTransfer | null => {
+    const f = getFile();
+    if (!f) {
+      return null;
+    }
+    const dt = new DataTransfer();
+    dt.items.add(f);
+    return dt;
+  };
+
+  // Track any late detection from the preceding method before starting the next method
+  let lastAttemptedMethod: AttachImageResult['method'] | null = null;
+  let lastAttemptedBaseline = countAttachmentsInContainer(container);
+
+  const recheckPreviousMethod = (): AttachImageResult | null => {
+    if (!lastAttemptedMethod) {
+      return null;
+    }
+    const currentCount = countAttachmentsInContainer(container);
+    if (currentCount > lastAttemptedBaseline) {
+      tlog('previous method confirmed on pre-next-method recheck', {
+        method: lastAttemptedMethod,
+        beforeCount: lastAttemptedBaseline,
+        currentCount,
+      });
+      return succeed(lastAttemptedMethod, lastAttemptedBaseline);
+    }
+    return null;
+  };
+
   // Method 1 (trusted first): document.execCommand('paste') using optional clipboardRead
-  if (composer) {
+  if (composer && !globalWindow.__drawsearchImageAttached) {
+    const mStart = elapsed();
+    const beforeCount = countAttachmentsInContainer(container);
+    lastAttemptedMethod = 'execCommand-paste';
+    lastAttemptedBaseline = beforeCount;
+    tlog('method start: execCommand-paste', { beforeCount });
+    let attached = false;
     try {
-      const beforeCount = countAttachments();
       focusAndPlaceCaret(composer);
       const execOk = document.execCommand('paste');
-      log('method 1 (execCommand-paste) called', {
-        selector,
-        execOk,
+      attached = await waitForAttachmentIncrease(
+        container,
         beforeCount,
-      });
-
-      const attached = await waitForAttachmentIncrease(
-        beforeCount,
-        config.detectTimeoutMs,
+        detectLimitMs,
       );
+      const mEnd = elapsed();
+      methodResults.push({
+        method: 'execCommand-paste',
+        startMs: mStart,
+        endMs: mEnd,
+        ok: attached,
+      });
+      tlog('method end: execCommand-paste', {
+        ok: attached,
+        execOk,
+        durationMs: mEnd - mStart,
+      });
       if (attached) {
-        markAttachedInPage();
-        log('method 1 (execCommand-paste) succeeded');
-        showToast('DrawSearch: image attached', true);
-        return { ok: true, method: 'execCommand-paste' };
+        return succeed('execCommand-paste', beforeCount);
       }
-
-      const reason = execOk
-        ? 'no attachment appeared after execCommand paste'
-        : 'execCommand("paste") returned false';
-      failures.push(`execCommand-paste: ${reason}`);
-      log('method 1 (execCommand-paste) failed:', reason);
+      failures.push(
+        execOk
+          ? 'execCommand-paste: no new attachment within 1200ms'
+          : 'execCommand("paste") returned false',
+      );
     } catch (err) {
+      const mEnd = elapsed();
       const msg = err instanceof Error ? err.message : String(err);
+      methodResults.push({
+        method: 'execCommand-paste',
+        startMs: mStart,
+        endMs: mEnd,
+        ok: false,
+      });
       failures.push(`execCommand-paste: ${msg}`);
-      log('method 1 (execCommand-paste) threw:', msg);
+      tlog('method end: execCommand-paste threw', { error: msg });
     }
-  } else {
-    failures.push('execCommand-paste: no visible enabled composer');
-    log('method 1 (execCommand-paste) skipped: no visible enabled composer');
   }
+
+  const lateAfterM1 = recheckPreviousMethod();
+  if (lateAfterM1) return lateAfterM1;
 
   // Method 2: <input type="file"> with DataTransfer
   const fileInputEl = findAnyFileInput();
-  if (fileInputEl) {
-    try {
-      const beforeCount = countAttachments();
-      const dt = buildDataTransfer();
-      fileInputEl.files = dt.files;
-      fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
-      fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
-      log('method 2 (file-input) dispatched', { beforeCount });
-
-      const attached = await waitForAttachmentIncrease(
-        beforeCount,
-        config.detectTimeoutMs,
-      );
-      if (attached) {
-        markAttachedInPage();
-        log('method 2 (file-input) succeeded');
-        showToast('DrawSearch: image attached', true);
-        return { ok: true, method: 'file-input' };
+  if (fileInputEl && !globalWindow.__drawsearchImageAttached) {
+    const dt = buildDataTransfer();
+    if (dt) {
+      const mStart = elapsed();
+      const beforeCount = countAttachmentsInContainer(container);
+      lastAttemptedMethod = 'file-input';
+      lastAttemptedBaseline = beforeCount;
+      tlog('method start: file-input', { beforeCount });
+      try {
+        fileInputEl.files = dt.files;
+        fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        const attached = await waitForAttachmentIncrease(
+          container,
+          beforeCount,
+          detectLimitMs,
+        );
+        const mEnd = elapsed();
+        methodResults.push({
+          method: 'file-input',
+          startMs: mStart,
+          endMs: mEnd,
+          ok: attached,
+        });
+        tlog('method end: file-input', {
+          ok: attached,
+          durationMs: mEnd - mStart,
+        });
+        if (attached) {
+          return succeed('file-input', beforeCount);
+        }
+        failures.push('file-input: no new attachment within 1200ms');
+      } catch (err) {
+        const mEnd = elapsed();
+        const msg = err instanceof Error ? err.message : String(err);
+        methodResults.push({
+          method: 'file-input',
+          startMs: mStart,
+          endMs: mEnd,
+          ok: false,
+        });
+        failures.push(`file-input: ${msg}`);
+        tlog('method end: file-input threw', { error: msg });
       }
-
-      const reason = 'no attachment appeared after setting file input';
-      failures.push(`file-input: ${reason}`);
-      log('method 2 (file-input) failed:', reason);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      failures.push(`file-input: ${msg}`);
-      log('method 2 (file-input) threw:', msg);
     }
-  } else {
-    failures.push('file-input: no file input found');
-    log('method 2 (file-input) skipped: no file input found');
   }
+
+  const lateAfterM2 = recheckPreviousMethod();
+  if (lateAfterM2) return lateAfterM2;
 
   // Method 3: simulated bubbling cancelable ClipboardEvent("paste")
-  if (composer) {
-    try {
-      const beforeCount = countAttachments();
-      focusAndPlaceCaret(composer);
-      const dt = buildDataTransfer();
-      let pasteEvent: ClipboardEvent;
+  if (composer && !globalWindow.__drawsearchImageAttached) {
+    const dt = buildDataTransfer();
+    if (dt) {
+      const mStart = elapsed();
+      const beforeCount = countAttachmentsInContainer(container);
+      lastAttemptedMethod = 'simulated-paste';
+      lastAttemptedBaseline = beforeCount;
+      tlog('method start: simulated-paste', { beforeCount });
       try {
-        pasteEvent = new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: dt,
-        });
-      } catch {
-        pasteEvent = new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-        });
-        Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
-      }
-      composer.dispatchEvent(pasteEvent);
-      log('method 3 (simulated-paste) dispatched', { selector, beforeCount });
-
-      const attached = await waitForAttachmentIncrease(
-        beforeCount,
-        config.detectTimeoutMs,
-      );
-      if (attached) {
-        markAttachedInPage();
-        log('method 3 (simulated-paste) succeeded');
-        showToast('DrawSearch: image attached', true);
-        return { ok: true, method: 'simulated-paste' };
-      }
-
-      const reason = 'no attachment appeared after simulated paste';
-      failures.push(`simulated-paste: ${reason}`);
-      log('method 3 (simulated-paste) failed:', reason);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      failures.push(`simulated-paste: ${msg}`);
-      log('method 3 (simulated-paste) threw:', msg);
-    }
-  } else {
-    failures.push('simulated-paste: no visible enabled composer');
-    log('method 3 (simulated-paste) skipped: no visible enabled composer');
-  }
-
-  // Method 4: dragenter, dragover, drop events on composer or enclosing form
-  if (composer) {
-    try {
-      const beforeCount = countAttachments();
-      const dropTarget = composer.closest?.('form') || composer;
-      const dt = buildDataTransfer();
-
-      for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
-        let dragEvent: DragEvent;
+        focusAndPlaceCaret(composer);
+        let pasteEvent: ClipboardEvent;
         try {
-          dragEvent = new DragEvent(evtType, {
+          pasteEvent = new ClipboardEvent('paste', {
             bubbles: true,
             cancelable: true,
-            dataTransfer: dt,
+            clipboardData: dt,
           });
         } catch {
-          dragEvent = new DragEvent(evtType, {
+          pasteEvent = new ClipboardEvent('paste', {
             bubbles: true,
             cancelable: true,
           });
-          Object.defineProperty(dragEvent, 'dataTransfer', { value: dt });
+          Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
         }
-        dropTarget.dispatchEvent(dragEvent);
-      }
-      log('method 4 (drop) dispatched', {
-        dropTag: dropTarget.tagName,
-        beforeCount,
-      });
+        composer.dispatchEvent(pasteEvent);
 
-      const attached = await waitForAttachmentIncrease(
-        beforeCount,
-        config.detectTimeoutMs,
-      );
-      if (attached) {
-        markAttachedInPage();
-        log('method 4 (drop) succeeded');
-        showToast('DrawSearch: image attached', true);
-        return { ok: true, method: 'drop' };
+        const attached = await waitForAttachmentIncrease(
+          container,
+          beforeCount,
+          detectLimitMs,
+        );
+        const mEnd = elapsed();
+        methodResults.push({
+          method: 'simulated-paste',
+          startMs: mStart,
+          endMs: mEnd,
+          ok: attached,
+        });
+        tlog('method end: simulated-paste', {
+          ok: attached,
+          durationMs: mEnd - mStart,
+        });
+        if (attached) {
+          return succeed('simulated-paste', beforeCount);
+        }
+        failures.push('simulated-paste: no new attachment within 1200ms');
+      } catch (err) {
+        const mEnd = elapsed();
+        const msg = err instanceof Error ? err.message : String(err);
+        methodResults.push({
+          method: 'simulated-paste',
+          startMs: mStart,
+          endMs: mEnd,
+          ok: false,
+        });
+        failures.push(`simulated-paste: ${msg}`);
+        tlog('method end: simulated-paste threw', { error: msg });
       }
-
-      const reason = 'no attachment appeared after drop';
-      failures.push(`drop: ${reason}`);
-      log('method 4 (drop) failed:', reason);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      failures.push(`drop: ${msg}`);
-      log('method 4 (drop) threw:', msg);
     }
-  } else {
-    failures.push('drop: no drop target found');
-    log('method 4 (drop) skipped: no visible composer');
   }
 
-  const shortReason = failures[0] || 'all attach methods timed out';
-  return failAndToast(shortReason);
+  const lateAfterM3 = recheckPreviousMethod();
+  if (lateAfterM3) return lateAfterM3;
+
+  // Method 4: dragenter, dragover, drop events on composer or enclosing form
+  if (composer && !globalWindow.__drawsearchImageAttached) {
+    const dt = buildDataTransfer();
+    if (dt) {
+      const mStart = elapsed();
+      const beforeCount = countAttachmentsInContainer(container);
+      lastAttemptedMethod = 'drop';
+      lastAttemptedBaseline = beforeCount;
+      const dropTarget = composer.closest?.('form') || composer;
+      tlog('method start: drop', { beforeCount, dropTag: dropTarget.tagName });
+      try {
+        for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
+          let dragEvent: DragEvent;
+          try {
+            dragEvent = new DragEvent(evtType, {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+            });
+          } catch {
+            dragEvent = new DragEvent(evtType, {
+              bubbles: true,
+              cancelable: true,
+            });
+            Object.defineProperty(dragEvent, 'dataTransfer', { value: dt });
+          }
+          dropTarget.dispatchEvent(dragEvent);
+        }
+
+        const attached = await waitForAttachmentIncrease(
+          container,
+          beforeCount,
+          detectLimitMs,
+        );
+        const mEnd = elapsed();
+        methodResults.push({
+          method: 'drop',
+          startMs: mStart,
+          endMs: mEnd,
+          ok: attached,
+        });
+        tlog('method end: drop', {
+          ok: attached,
+          durationMs: mEnd - mStart,
+        });
+        if (attached) {
+          return succeed('drop', beforeCount);
+        }
+        failures.push('drop: no new attachment within 1200ms');
+      } catch (err) {
+        const mEnd = elapsed();
+        const msg = err instanceof Error ? err.message : String(err);
+        methodResults.push({
+          method: 'drop',
+          startMs: mStart,
+          endMs: mEnd,
+          ok: false,
+        });
+        failures.push(`drop: ${msg}`);
+        tlog('method end: drop threw', { error: msg });
+      }
+    }
+  }
+
+  const lateAfterM4 = recheckPreviousMethod();
+  if (lateAfterM4) return lateAfterM4;
+
+  const shortReason = failures[0] || 'all attach methods unconfirmed';
+  return failAndToast(shortReason, composerFoundMs);
 }

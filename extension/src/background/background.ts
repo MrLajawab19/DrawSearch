@@ -1,14 +1,16 @@
 import {
   createTabAttachState,
   handleAttemptSettled,
-  handleTabCompleteEvent,
+  shouldTriggerOnTabUpdate,
 } from '../shared/attachPlanner';
 import { attachImageToPage, type AttachImageResult } from '../shared/attachScript';
 import {
+  formatAttachTimingSummary,
   getAttachTarget,
   OPTIONAL_CLIPBOARD_READ_PERMISSION,
   planImageDestinationAction,
   TAB_ATTACH_WINDOW_MS,
+  type AttachStageTimings,
   type AttachTargetConfig,
 } from '../shared/attachTargets';
 import {
@@ -254,15 +256,19 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 /**
- * Monitors a newly created tab for up to 20s, re-injecting on every `complete`
- * update (redirects / SPA hydration) until `{ ok: true }` or timeout.
+ * Monitors a newly created active tab for up to 20s, injecting immediately once a
+ * destination origin URL commits (using injectImmediately: true) and retrying on
+ * later redirects / SPA renders until `{ ok: true }` or timeout.
  */
 function monitorAndAutoAttachTab(
   tabId: number,
   destination: ActionDestinationId,
   dataUrl: string,
   target: AttachTargetConfig,
+  t0: number,
+  timings: AttachStageTimings,
 ): void {
+  const elapsed = () => Date.now() - t0;
   const runId = `${tabId}-${Date.now()}`;
   const state = createTabAttachState(
     tabId,
@@ -270,7 +276,28 @@ function monitorAndAutoAttachTab(
     Date.now(),
     TAB_ATTACH_WINDOW_MS,
   );
+  const sentDataUrlForDocs = new Set<string>();
   let cleanedUp = false;
+  let sawFirstUpdate = false;
+  let lastSeenUrl: string | undefined;
+
+  const printSummaryOnce = (ok: boolean, finalResult?: AttachImageResult) => {
+    timings.ok = ok;
+    timings.totalMs = elapsed();
+    if (finalResult) {
+      timings.method = finalResult.method;
+      if (typeof finalResult.composerFoundMs === 'number') {
+        timings.composerFoundMs = finalResult.composerFoundMs;
+      }
+      if (typeof finalResult.successDetectedMs === 'number') {
+        timings.successDetectedMs = finalResult.successDetectedMs;
+      }
+      if (finalResult.methodResults) {
+        timings.methodResults = finalResult.methodResults;
+      }
+    }
+    console.log(formatAttachTimingSummary(timings));
+  };
 
   const cleanup = () => {
     if (cleanedUp) {
@@ -282,45 +309,77 @@ function monitorAndAutoAttachTab(
     clearTimeout(timerId);
   };
 
-  const runAttempt = async (attempt: number): Promise<void> => {
+  const runAttempt = async (
+    attempt: number,
+    triggerReason: string,
+    targetUrl?: string,
+  ): Promise<void> => {
     if (attachedTabIds.has(tabId)) {
       state.attached = true;
       state.inFlight = false;
-      console.log('[DrawSearch][attach] per-tab guard blocked duplicate attempt', {
-        tabId,
-        attempt,
-      });
+      console.log(
+        `[DrawSearch][attach][t] per-tab guard blocked attempt=${attempt} +${elapsed()}ms`,
+        { tabId },
+      );
       cleanup();
       return;
     }
 
-    console.log('[DrawSearch][attach] executeScript attempt start', {
-      tabId,
-      attempt,
-      destination,
-    });
+    const startMs = elapsed();
+    if (typeof timings.executeStartMs !== 'number') {
+      timings.executeStartMs = startMs;
+    }
+
+    // Pass full dataUrl to executeScript only once per committed document URL
+    const docKey = (targetUrl || 'initial').split('#')[0];
+    const shouldTransferDataUrl =
+      sentDataUrlForDocs.size === 0 || !sentDataUrlForDocs.has(docKey);
+    const dataUrlArg = shouldTransferDataUrl ? dataUrl : '';
+    if (shouldTransferDataUrl) {
+      sentDataUrlForDocs.add(docKey);
+    }
+
+    console.log(
+      `[DrawSearch][attach][t] executeScript start attempt=${attempt} +${startMs}ms`,
+      {
+        tabId,
+        destination,
+        triggerReason,
+        transferredDataUrl: shouldTransferDataUrl,
+      },
+    );
 
     let ok = false;
+    let finalResult: AttachImageResult | undefined;
     try {
       const results = await chrome.scripting.executeScript({
         target: { tabId },
+        injectImmediately: true,
         func: attachImageToPage,
-        args: [destination, dataUrl, target, attempt, runId],
+        args: [destination, dataUrlArg, target, attempt, t0],
       });
-      const result = results?.[0]?.result as AttachImageResult | undefined;
-      console.log('[DrawSearch][attach] executeScript result', {
-        tabId,
-        attempt,
-        result: result ?? null,
-      });
-      ok = Boolean(result?.ok);
+      finalResult = results?.[0]?.result as AttachImageResult | undefined;
+      const endMs = elapsed();
+      timings.executeEndMs = endMs;
+      console.log(
+        `[DrawSearch][attach][t] executeScript end attempt=${attempt} +${endMs}ms`,
+        {
+          tabId,
+          result: finalResult ?? null,
+        },
+      );
+      ok = Boolean(finalResult?.ok);
     } catch (err) {
+      const endMs = elapsed();
+      timings.executeEndMs = endMs;
       const errorMsg = err instanceof Error ? err.message : String(err);
-      console.log('[DrawSearch][attach] executeScript threw', {
-        tabId,
-        attempt,
-        error: errorMsg,
-      });
+      console.log(
+        `[DrawSearch][attach][t] executeScript error attempt=${attempt} +${endMs}ms`,
+        {
+          tabId,
+          error: errorMsg,
+        },
+      );
       ok = false;
     }
 
@@ -328,55 +387,68 @@ function monitorAndAutoAttachTab(
       attachedTabIds.add(tabId);
     }
 
-    const decision = handleAttemptSettled(state, ok, Date.now());
+    const decision = handleAttemptSettled(
+      state,
+      ok,
+      Date.now(),
+      lastSeenUrl,
+    );
     if (decision.action === 'done') {
-      console.log('[DrawSearch][attach] attached successfully, stopping listener', {
-        tabId,
-        attempt,
-      });
+      printSummaryOnce(true, finalResult);
       cleanup();
       return;
     }
 
     if (decision.action === 'give-up') {
-      console.log('[DrawSearch][attach] stopping retries', {
-        tabId,
-        reason: decision.reason,
-      });
+      console.log(
+        `[DrawSearch][attach][t] giving up +${elapsed()}ms (${decision.reason})`,
+        { tabId },
+      );
+      printSummaryOnce(false, finalResult);
       cleanup();
       return;
     }
 
     if (decision.action === 'retry-now') {
-      void runAttempt(decision.attempt);
+      void runAttempt(decision.attempt, 'queued-update', lastSeenUrl);
     }
   };
 
-  const processCompleteStatus = () => {
+  const evaluateUpdate = (
+    status: string | undefined,
+    committedUrl: string | undefined,
+  ) => {
+    if (committedUrl) {
+      lastSeenUrl = committedUrl;
+    }
+
     if (attachedTabIds.has(tabId)) {
       state.attached = true;
-      console.log('[DrawSearch][attach] per-tab guard: already attached', {
-        tabId,
-      });
       cleanup();
       return;
     }
 
-    const decision = handleTabCompleteEvent(state, Date.now());
+    const decision = shouldTriggerOnTabUpdate(
+      state,
+      status,
+      committedUrl,
+      target.originPattern,
+      Date.now(),
+    );
+
     if (decision.action === 'launch') {
-      void runAttempt(decision.attempt);
+      void runAttempt(decision.attempt, decision.triggerReason, committedUrl);
     } else if (decision.action === 'queue') {
-      console.log('[DrawSearch][attach] complete queued while attempt in flight', {
-        tabId,
-      });
-    } else {
-      console.log('[DrawSearch][attach] ignoring complete event', {
-        tabId,
-        reason: decision.reason,
-      });
-      if (decision.reason === 'already-attached' || decision.reason === 'tab-closed' || decision.reason === 'window-expired') {
-        cleanup();
-      }
+      console.log(
+        `[DrawSearch][attach][t] update queued (${decision.triggerReason}) +${elapsed()}ms`,
+        { tabId },
+      );
+    } else if (
+      decision.reason === 'already-attached' ||
+      decision.reason === 'tab-closed' ||
+      decision.reason === 'window-expired'
+    ) {
+      cleanup();
     }
   };
 
@@ -388,14 +460,44 @@ function monitorAndAutoAttachTab(
     if (updatedTabId !== tabId) {
       return;
     }
-    console.log('[DrawSearch][attach] tabs.onUpdated', {
-      tabId,
-      status: changeInfo.status ?? null,
-      url: changeInfo.url ?? tab?.url ?? null,
-    });
-    if (changeInfo.status === 'complete') {
-      processCompleteStatus();
+    const nowElapsed = elapsed();
+    const committedUrl = changeInfo.url ?? tab?.url;
+
+    if (!sawFirstUpdate) {
+      sawFirstUpdate = true;
+      timings.firstUpdateMs = nowElapsed;
+      timings.firstUpdateStatus = changeInfo.status ?? tab?.status;
+      console.log(
+        `[DrawSearch][attach][t] first tabs.onUpdated +${nowElapsed}ms`,
+        {
+          tabId,
+          status: changeInfo.status ?? null,
+          url: committedUrl ?? null,
+        },
+      );
+    } else if (changeInfo.status === 'complete') {
+      if (typeof timings.firstCompleteMs !== 'number') {
+        timings.firstCompleteMs = nowElapsed;
+      }
+      console.log(
+        `[DrawSearch][attach][t] tabs.onUpdated complete +${nowElapsed}ms`,
+        {
+          tabId,
+          url: committedUrl ?? null,
+        },
+      );
+    } else {
+      console.log(
+        `[DrawSearch][attach][t] tabs.onUpdated +${nowElapsed}ms`,
+        {
+          tabId,
+          status: changeInfo.status ?? null,
+          url: committedUrl ?? null,
+        },
+      );
     }
+
+    evaluateUpdate(changeInfo.status ?? tab?.status, committedUrl);
   };
 
   const onRemoved = (removedTabId: number) => {
@@ -403,19 +505,25 @@ function monitorAndAutoAttachTab(
       return;
     }
     state.closed = true;
-    console.log('[DrawSearch][attach] tab closed before attach finished', {
-      tabId,
-    });
+    console.log(
+      `[DrawSearch][attach][t] tab closed +${elapsed()}ms`,
+      { tabId },
+    );
+    printSummaryOnce(false);
     cleanup();
   };
 
   const timerId = setTimeout(() => {
-    console.log('[DrawSearch][attach] 20s attach window timed out', {
-      tabId,
-      attemptCount: state.attemptCount,
-      attached: state.attached,
-    });
+    console.log(
+      `[DrawSearch][attach][t] 20s window expired +${elapsed()}ms`,
+      {
+        tabId,
+        attemptCount: state.attemptCount,
+        attached: state.attached,
+      },
+    );
     if (!state.inFlight) {
+      printSummaryOnce(state.attached);
       cleanup();
     } else {
       chrome.tabs.onUpdated.removeListener(onUpdated);
@@ -428,20 +536,26 @@ function monitorAndAutoAttachTab(
   void chrome.tabs
     .get(tabId)
     .then((tab) => {
-      console.log('[DrawSearch][attach] initial tab state', {
-        tabId,
-        status: tab?.status ?? null,
-        url: tab?.url ?? null,
-      });
-      if (tab?.status === 'complete') {
-        processCompleteStatus();
+      if (tab?.url || tab?.status === 'complete') {
+        console.log(
+          `[DrawSearch][attach][t] initial tab state +${elapsed()}ms`,
+          {
+            tabId,
+            status: tab?.status ?? null,
+            url: tab?.url ?? null,
+          },
+        );
+        evaluateUpdate(tab?.status, tab?.url);
       }
     })
     .catch((err) => {
-      console.log('[DrawSearch][attach] initial tabs.get failed', {
-        tabId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      console.log(
+        `[DrawSearch][attach][t] initial tabs.get failed +${elapsed()}ms`,
+        {
+          tabId,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
     });
 }
 
@@ -517,7 +631,21 @@ chrome.runtime.onMessage.addListener(
 
     if (message.type === 'DRAWSEARCH_IMAGE_DESTINATION') {
       (async () => {
+        const t0 =
+          typeof message.clickAtMs === 'number'
+            ? message.clickAtMs
+            : Date.now();
+        const elapsed = () => Date.now() - t0;
+
         try {
+          console.log(
+            `[DrawSearch][attach][t] click received +${elapsed()}ms`,
+            {
+              destination: message.destination,
+              clipboardMs: message.clipboardMs ?? null,
+            },
+          );
+
           const target = getAttachTarget(message.destination);
           const targetUrl =
             message.destination === 'google'
@@ -554,34 +682,59 @@ chrome.runtime.onMessage.addListener(
             hasClipboardReadPermission,
           );
 
-          console.log('[DrawSearch][attach] permission check', {
-            destination: message.destination,
-            origin: target.originPattern,
-            hasOriginPermission,
-            hasClipboardReadPermission,
-            runAutoAttach: plan.runAutoAttach,
-          });
+          console.log(
+            `[DrawSearch][attach][t] permission check +${elapsed()}ms`,
+            {
+              destination: message.destination,
+              origin: target.originPattern,
+              hasOriginPermission,
+              hasClipboardReadPermission,
+              runAutoAttach: plan.runAutoAttach,
+            },
+          );
 
-          const createdTab = await chrome.tabs.create({ url: targetUrl });
+          const createdTab = await chrome.tabs.create({
+            url: targetUrl,
+            active: true,
+          });
           const tabId = createdTab?.id;
+          const tabCreatedMs = elapsed();
 
-          console.log('[DrawSearch][attach] tab opened', {
-            tabId: tabId ?? null,
-            destination: message.destination,
-            targetUrl,
-          });
+          console.log(
+            `[DrawSearch][attach][t] tab created +${tabCreatedMs}ms`,
+            {
+              tabId: tabId ?? null,
+              destination: message.destination,
+              targetUrl,
+            },
+          );
 
           if (!plan.runAutoAttach || typeof tabId !== 'number') {
             sendResponse({ ok: true, autoAttachAttempted: false });
             return;
           }
 
+          const timings: AttachStageTimings = {
+            destination: message.destination,
+            ok: false,
+            clipboardMs: message.clipboardMs,
+            tabCreatedMs,
+            totalMs: tabCreatedMs,
+          };
+
           sendResponse({ ok: true, autoAttachAttempted: true });
-          monitorAndAutoAttachTab(tabId, message.destination, message.dataUrl, target);
+          monitorAndAutoAttachTab(
+            tabId,
+            message.destination,
+            message.dataUrl,
+            target,
+            t0,
+            timings,
+          );
         } catch (err) {
           const errorMsg = err instanceof Error ? err.message : String(err);
           console.error(
-            '[DrawSearch Extension] Image destination flow failed:',
+            `[DrawSearch][attach][t] destination flow error +${elapsed()}ms`,
             errorMsg,
           );
           sendResponse({ ok: false, error: errorMsg });

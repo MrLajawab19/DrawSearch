@@ -1,5 +1,5 @@
 /**
- * Pure state machine for per-tab auto-attach retries and single-attach guard.
+ * Pure state machine for per-tab early-injection auto-attach retries and single-attach guard.
  */
 
 export interface TabAttachState {
@@ -9,9 +9,10 @@ export interface TabAttachState {
   windowMs: number;
   attemptCount: number;
   inFlight: boolean;
-  pendingComplete: boolean;
+  pendingRetry: boolean;
   attached: boolean;
   closed: boolean;
+  lastInjectedUrl: string | null;
 }
 
 export function createTabAttachState(
@@ -27,15 +28,16 @@ export function createTabAttachState(
     windowMs,
     attemptCount: 0,
     inFlight: false,
-    pendingComplete: false,
+    pendingRetry: false,
     attached: false,
     closed: false,
+    lastInjectedUrl: null,
   };
 }
 
-export type TabCompleteDecision =
-  | { action: 'launch'; attempt: number }
-  | { action: 'queue' }
+export type TabUpdateDecision =
+  | { action: 'launch'; attempt: number; triggerReason: string }
+  | { action: 'queue'; triggerReason: string }
   | { action: 'ignore'; reason: string };
 
 export function isWithinAttachWindow(
@@ -45,10 +47,33 @@ export function isWithinAttachWindow(
   return nowMs - state.startedAtMs < state.windowMs;
 }
 
-export function handleTabCompleteEvent(
+/**
+ * Checks whether a tab URL matches an optional_host_permissions pattern like "https://chatgpt.com/*".
+ */
+export function doesUrlMatchOriginPattern(
+  url: string | undefined,
+  originPattern: string,
+): boolean {
+  if (!url) {
+    return false;
+  }
+  const normalizedPrefix = originPattern.endsWith('*')
+    ? originPattern.slice(0, -1)
+    : originPattern;
+  return url.startsWith(normalizedPrefix);
+}
+
+/**
+ * Decides whether a tabs.onUpdated event should inject immediately (e.g. on loading
+ * once URL commits on the destination origin, first update with URL, or on complete).
+ */
+export function shouldTriggerOnTabUpdate(
   state: TabAttachState,
+  status: string | undefined,
+  committedUrl: string | undefined,
+  expectedOriginPattern: string,
   nowMs: number,
-): TabCompleteDecision {
+): TabUpdateDecision {
   if (state.attached) {
     return { action: 'ignore', reason: 'already-attached' };
   }
@@ -58,52 +83,95 @@ export function handleTabCompleteEvent(
   if (!isWithinAttachWindow(state, nowMs)) {
     return { action: 'ignore', reason: 'window-expired' };
   }
+
+  const matchesExpectedOrigin = doesUrlMatchOriginPattern(
+    committedUrl,
+    expectedOriginPattern,
+  );
+  const isComplete = status === 'complete';
+  const hasCommittedTargetUrl =
+    Boolean(committedUrl) && matchesExpectedOrigin;
+
+  // Inject early when a committed URL on the destination origin appears (even during "loading"),
+  // or when the tab reaches "complete".
+  let triggerReason: string | null = null;
+  if (hasCommittedTargetUrl && state.attemptCount === 0) {
+    triggerReason = status ? `first-committed-${status}` : 'first-committed-url';
+  } else if (
+    hasCommittedTargetUrl &&
+    committedUrl &&
+    state.lastInjectedUrl !== committedUrl
+  ) {
+    triggerReason = 'url-changed';
+  } else if (isComplete) {
+    triggerReason = 'status-complete';
+  }
+
+  if (!triggerReason) {
+    return {
+      action: 'ignore',
+      reason: committedUrl
+        ? 'waiting-for-navigation-or-complete'
+        : 'no-committed-url-yet',
+    };
+  }
+
   if (state.inFlight) {
-    state.pendingComplete = true;
-    return { action: 'queue' };
+    // Only queue another attempt if this looks like a new navigation / complete reload
+    // while inFlight; same-DOM complete while attempt 1 is still observing stays queued only
+    // in case attempt 1 fails cleanly or aborts.
+    state.pendingRetry = true;
+    return { action: 'queue', triggerReason };
   }
 
   state.inFlight = true;
-  state.pendingComplete = false;
+  state.pendingRetry = false;
   state.attemptCount += 1;
-  return { action: 'launch', attempt: state.attemptCount };
+  if (committedUrl) {
+    state.lastInjectedUrl = committedUrl;
+  }
+  return { action: 'launch', attempt: state.attemptCount, triggerReason };
 }
 
 export type AttemptCompletionDecision =
   | { action: 'done' }
   | { action: 'retry-now'; attempt: number }
-  | { action: 'wait-for-next-complete' }
+  | { action: 'wait-for-next-update' }
   | { action: 'give-up'; reason: string };
 
 export function handleAttemptSettled(
   state: TabAttachState,
   ok: boolean,
   nowMs: number,
+  latestUrl?: string,
 ): AttemptCompletionDecision {
   state.inFlight = false;
 
   if (ok || state.attached) {
     state.attached = true;
-    state.pendingComplete = false;
+    state.pendingRetry = false;
     return { action: 'done' };
   }
 
   if (state.closed) {
-    state.pendingComplete = false;
+    state.pendingRetry = false;
     return { action: 'give-up', reason: 'tab-closed' };
   }
 
   if (!isWithinAttachWindow(state, nowMs)) {
-    state.pendingComplete = false;
+    state.pendingRetry = false;
     return { action: 'give-up', reason: 'window-expired' };
   }
 
-  if (state.pendingComplete) {
-    state.pendingComplete = false;
+  if (state.pendingRetry) {
+    state.pendingRetry = false;
     state.inFlight = true;
     state.attemptCount += 1;
+    if (latestUrl) {
+      state.lastInjectedUrl = latestUrl;
+    }
     return { action: 'retry-now', attempt: state.attemptCount };
   }
 
-  return { action: 'wait-for-next-complete' };
+  return { action: 'wait-for-next-update' };
 }

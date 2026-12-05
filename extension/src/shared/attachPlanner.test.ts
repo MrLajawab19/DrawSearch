@@ -1,78 +1,132 @@
 import { describe, expect, it } from 'vitest';
 import {
   createTabAttachState,
+  doesUrlMatchOriginPattern,
   handleAttemptSettled,
-  handleTabCompleteEvent,
   isWithinAttachWindow,
+  shouldTriggerOnTabUpdate,
 } from './attachPlanner';
 
-describe('attachPlanner: retry planning & per-tab guard', () => {
-  it('launches on complete updates until ok=true, then blocks any further attach', () => {
+describe('attachPlanner: early injection timing, retries & per-tab guard', () => {
+  it('injects immediately on loading once destination origin url commits, before complete', () => {
     const state = createTabAttachState(42, 'run-1', 1000, 20000);
 
-    // 1st complete -> attempt 1
-    expect(handleTabCompleteEvent(state, 1500)).toEqual({
+    // Pre-commit event with no URL does not inject yet
+    expect(
+      shouldTriggerOnTabUpdate(state, 'loading', undefined, 'https://chatgpt.com/*', 1050),
+    ).toEqual({
+      action: 'ignore',
+      reason: 'no-committed-url-yet',
+    });
+
+    // Committed destination URL during loading triggers attempt 1 immediately
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'loading',
+        'https://chatgpt.com/?q=hello',
+        'https://chatgpt.com/*',
+        1100,
+      ),
+    ).toEqual({
       action: 'launch',
       attempt: 1,
-    });
-    expect(handleAttemptSettled(state, false, 2200)).toEqual({
-      action: 'wait-for-next-complete',
+      triggerReason: 'first-committed-loading',
     });
 
-    // 2nd complete (after redirect / SPA hydration) -> attempt 2 succeeds
-    expect(handleTabCompleteEvent(state, 3000)).toEqual({
-      action: 'launch',
-      attempt: 2,
-    });
-    expect(handleAttemptSettled(state, true, 3500)).toEqual({
+    // Succeeds -> future complete updates on same tab are ignored forever (per-tab guard)
+    expect(handleAttemptSettled(state, true, 1650)).toEqual({
       action: 'done',
     });
-
-    // Subsequent complete events on same tab must be ignored (per-tab guard)
-    expect(handleTabCompleteEvent(state, 4000)).toEqual({
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'complete',
+        'https://chatgpt.com/?q=hello',
+        'https://chatgpt.com/*',
+        2500,
+      ),
+    ).toEqual({
       action: 'ignore',
       reason: 'already-attached',
     });
-    expect(state.attemptCount).toBe(2);
   });
 
-  it('queues an overlapping complete event during redirect and retries once current fails', () => {
+  it('queues an overlapping complete/redirect update while in flight and retries once settled as false', () => {
     const state = createTabAttachState(7, 'run-2', 0, 20000);
 
-    expect(handleTabCompleteEvent(state, 500)).toEqual({
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'loading',
+        'https://claude.ai/new',
+        'https://claude.ai/*',
+        200,
+      ),
+    ).toEqual({
       action: 'launch',
       attempt: 1,
+      triggerReason: 'first-committed-loading',
     });
-    // Redirect triggers complete while attempt 1 is still in flight
-    expect(handleTabCompleteEvent(state, 1000)).toEqual({
+
+    // Redirect or complete fires while attempt 1 is running
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'complete',
+        'https://claude.ai/chat/123',
+        'https://claude.ai/*',
+        900,
+      ),
+    ).toEqual({
       action: 'queue',
+      triggerReason: 'url-changed',
     });
-    // Attempt 1 fails -> queued complete launches attempt 2 immediately
-    expect(handleAttemptSettled(state, false, 1500)).toEqual({
+
+    // Attempt 1 fails -> immediate retry
+    expect(handleAttemptSettled(state, false, 1200, 'https://claude.ai/chat/123')).toEqual({
       action: 'retry-now',
       attempt: 2,
     });
-    expect(handleAttemptSettled(state, true, 2000)).toEqual({
+    expect(handleAttemptSettled(state, true, 1600)).toEqual({
       action: 'done',
     });
   });
 
-  it('stops retrying once the 20s window expires or tab closes', () => {
-    const state = createTabAttachState(9, 'run-3', 1000, 20000);
+  it('validates origin matching and stops once 20s window expires or tab closes', () => {
+    expect(
+      doesUrlMatchOriginPattern('https://lens.google.com/', 'https://lens.google.com/*'),
+    ).toBe(true);
+    expect(
+      doesUrlMatchOriginPattern('https://www.google.com/', 'https://lens.google.com/*'),
+    ).toBe(false);
 
+    const state = createTabAttachState(9, 'run-3', 1000, 20000);
     expect(isWithinAttachWindow(state, 20999)).toBe(true);
     expect(isWithinAttachWindow(state, 21000)).toBe(false);
-
-    expect(handleTabCompleteEvent(state, 21000)).toEqual({
+    expect(
+      shouldTriggerOnTabUpdate(
+        state,
+        'complete',
+        'https://chatgpt.com/',
+        'https://chatgpt.com/*',
+        21000,
+      ),
+    ).toEqual({
       action: 'ignore',
       reason: 'window-expired',
     });
 
     const closedState = createTabAttachState(10, 'run-4', 1000, 20000);
-    expect(handleTabCompleteEvent(closedState, 1200)).toEqual({
-      action: 'launch',
-      attempt: 1,
-    });
+    expect(
+      shouldTriggerOnTabUpdate(
+        closedState,
+        'complete',
+        'https://chatgpt.com/',
+        'https://chatgpt.com/*',
+        1200,
+      ).action,
+    ).toBe('launch');
     closedState.closed = true;
     expect(handleAttemptSettled(closedState, false, 1500)).toEqual({
       action: 'give-up',

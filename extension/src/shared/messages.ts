@@ -29,6 +29,8 @@ export type ExtensionMessage =
       destination: ActionDestinationId;
       question: string;
       dataUrl: string;
+      clickAtMs?: number;
+      clipboardMs?: number;
     }
   | {
       target: 'background';
