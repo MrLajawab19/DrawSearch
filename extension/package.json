@@ -1,6 +1,6 @@
 {
   "name": "drawsearch-extension",
-  "version": "0.10.11",
+  "version": "0.10.12",
   "private": true,
   "description": "DrawSearch Chrome Extension (Manifest V3)",
   "type": "module",

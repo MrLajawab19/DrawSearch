@@ -15,19 +15,22 @@ import {
   getPermissionsToRemoveOnDisable,
   getRequestPermissionsPayload,
   hasNewAttachmentCount,
+  isAutoAttachSite,
+  ORDERED_ATTACH_SITE_IDS,
   planImageDestinationAction,
 } from './attachTargets';
 
 describe('attachTargets: destination to origin mapping & selectors', () => {
-  it('maps each image destination to the exact optional host permission origin pattern', () => {
+  it('maps ChatGPT and Claude only as auto-attach targets', () => {
+    expect(ORDERED_ATTACH_SITE_IDS).toEqual(['chatgpt', 'claude']);
+    expect(isAutoAttachSite('chatgpt')).toBe(true);
+    expect(isAutoAttachSite('claude')).toBe(true);
+    expect(isAutoAttachSite('google')).toBe(false);
     expect(getOriginPatternForDestination('chatgpt')).toBe(
       'https://chatgpt.com/*',
     );
     expect(getOriginPatternForDestination('claude')).toBe(
       'https://claude.ai/*',
-    );
-    expect(getOriginPatternForDestination('google')).toBe(
-      'https://lens.google.com/*',
     );
   });
 
@@ -43,10 +46,6 @@ describe('attachTargets: destination to origin mapping & selectors', () => {
     expect(ATTACH_TARGETS.claude.fileInputSelectors).toEqual([
       'input[type="file"]',
     ]);
-    expect(ATTACH_TARGETS.google.fileInputSelectors).toEqual([
-      'input[type="file"]',
-    ]);
-    expect(ATTACH_TARGETS.google.composerSelectors).toContain('body');
   });
 
   it('builds combined origin + clipboardRead permission request and selective remove payloads', () => {
@@ -91,29 +90,43 @@ describe('attachTargets: permission decision logic', () => {
     expect(planImageDestinationAction('claude', true, true)).toEqual({
       openTab: true,
       runAutoAttach: true,
+      usePasteBadgeHint: false,
       showEnableAutoAttachLink: false,
       originPattern: 'https://claude.ai/*',
     });
     expect(planImageDestinationAction('claude', true, false)).toEqual({
       openTab: true,
       runAutoAttach: false,
+      usePasteBadgeHint: false,
       showEnableAutoAttachLink: true,
       originPattern: 'https://claude.ai/*',
     });
   });
 
-  it('falls back to clipboard + Turn on auto-attach link when permission is absent', () => {
+  it('falls back to clipboard + Turn on auto-attach link when ChatGPT/Claude permission is absent', () => {
     expect(planImageDestinationAction('chatgpt', false, false)).toEqual({
       openTab: true,
       runAutoAttach: false,
+      usePasteBadgeHint: false,
       showEnableAutoAttachLink: true,
       originPattern: 'https://chatgpt.com/*',
     });
-    expect(planImageDestinationAction('google', false, true)).toEqual({
+  });
+
+  it('never runs auto-attach for Google and uses the PASTE badge hint instead', () => {
+    expect(planImageDestinationAction('google', true, true)).toEqual({
       openTab: true,
       runAutoAttach: false,
-      showEnableAutoAttachLink: true,
-      originPattern: 'https://lens.google.com/*',
+      usePasteBadgeHint: true,
+      showEnableAutoAttachLink: false,
+      originPattern: null,
+    });
+    expect(planImageDestinationAction('google', false, false)).toEqual({
+      openTab: true,
+      runAutoAttach: false,
+      usePasteBadgeHint: true,
+      showEnableAutoAttachLink: false,
+      originPattern: null,
     });
   });
 });

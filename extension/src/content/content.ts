@@ -8,6 +8,8 @@ import {
   buildGoogleSearchUrl,
   DEFAULT_AI_DESTINATION,
   getDestinationLabel,
+  GOOGLE_IMAGE_CLOSE_DELAY_MS,
+  GOOGLE_IMAGE_PASTE_MESSAGE,
   IMAGE_COPIED_PASTE_MESSAGE,
   IMAGE_MODE_CLOSE_DELAY_MS,
   READ_WITH_AI_PROMPT,
@@ -2594,6 +2596,9 @@ class DrawSearchOverlay {
           false,
         );
         this.scheduleClose(1200);
+      } else if (destinationId === 'google' || res.usePasteBadgeHint) {
+        this.showPasteNotice(GOOGLE_IMAGE_PASTE_MESSAGE, false);
+        this.scheduleClose(GOOGLE_IMAGE_CLOSE_DELAY_MS);
       } else {
         this.showPasteNotice(IMAGE_COPIED_PASTE_MESSAGE, true);
         this.scheduleClose(IMAGE_MODE_CLOSE_DELAY_MS);

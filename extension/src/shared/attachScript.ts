@@ -6,8 +6,7 @@
  * page text, values, cookies, or storage.
  */
 
-import type { AttachTargetConfig } from './attachTargets';
-import type { ActionDestinationId } from './destinations';
+import type { AttachTargetConfig, AutoAttachSiteId } from './attachTargets';
 
 export interface MethodTimingEntry {
   method: string;
@@ -38,7 +37,7 @@ export interface AttachImageResult {
 }
 
 export async function attachImageToPage(
-  destination: ActionDestinationId,
+  destination: AutoAttachSiteId,
   dataUrl: string,
   siteConfigArg?: AttachTargetConfig,
   attemptNumber = 1,
@@ -153,7 +152,7 @@ export async function attachImageToPage(
     activeElementTag: document.activeElement?.tagName ?? null,
   });
 
-  const defaultConfigs: Record<ActionDestinationId, AttachTargetConfig> = {
+  const defaultConfigs: Record<AutoAttachSiteId, AttachTargetConfig> = {
     chatgpt: {
       id: 'chatgpt',
       label: 'ChatGPT',
@@ -184,16 +183,6 @@ export async function attachImageToPage(
         '[data-testid*="file-thumbnail"]',
         '[data-testid*="attachment"]',
       ],
-      waitTimeoutMs: 4000,
-      detectTimeoutMs: 2500,
-    },
-    google: {
-      id: 'google',
-      label: 'Google Lens',
-      originPattern: 'https://lens.google.com/*',
-      composerSelectors: ['[role="textbox"]', 'textarea', 'body'],
-      fileInputSelectors: ['input[type="file"]'],
-      attachmentSelectors: ['img[src^="blob:"]', 'img[src^="data:"]'],
       waitTimeoutMs: 4000,
       detectTimeoutMs: 2500,
     },
@@ -920,9 +909,7 @@ export async function attachImageToPage(
   }
 
   const largestEditable = findLargestVisibleEditableElement();
-  const lensBodyFallback =
-    !largestEditable && destination === 'google' ? document.body : null;
-  const fallbackTarget = largestEditable || lensBodyFallback;
+  const fallbackTarget = largestEditable;
 
   if (fallbackTarget) {
     if (typeof pageReadyMs !== 'number') {
@@ -930,7 +917,7 @@ export async function attachImageToPage(
     }
     const largestRes = await runFallbackMethodsOnTarget(
       fallbackTarget,
-      largestEditable ? 'largest-editable' : 'execCommand-paste',
+      'largest-editable',
       false,
     );
     if (largestRes) {

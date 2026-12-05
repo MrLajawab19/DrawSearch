@@ -10,16 +10,26 @@ import { attachImageToPage, type AttachImageResult } from '../shared/attachScrip
 import {
   formatAttachTimingSummary,
   getAttachTarget,
+  isAutoAttachSite,
+  LEGACY_GOOGLE_LENS_ORIGIN,
   OPTIONAL_CLIPBOARD_READ_PERMISSION,
   planImageDestinationAction,
   TAB_ATTACH_WINDOW_MS,
   type AttachStageTimings,
   type AttachTargetConfig,
+  type AutoAttachSiteId,
 } from '../shared/attachTargets';
 import {
   buildAiImageDestinationLink,
+  clearPasteBadgeOnTabClose,
+  createTabPasteBadgeState,
+  DEFAULT_ACTION_TITLE,
   DESTINATION_URLS,
-  type ActionDestinationId,
+  GOOGLE_PASTE_BADGE_COLOR,
+  GOOGLE_PASTE_BADGE_TEXT,
+  GOOGLE_PASTE_BADGE_TIMEOUT_MS,
+  GOOGLE_PASTE_BADGE_TITLE,
+  shouldClearPasteBadgeOnTabUpdate,
 } from '../shared/destinations';
 import {
   getUnsupportedCaptureReason,
@@ -118,10 +128,87 @@ async function clearTabBadge(tabId: number): Promise<void> {
     await chrome.action.setBadgeText({ tabId, text: '' });
     await chrome.action.setTitle({
       tabId,
-      title: 'DrawSearch Capture (Alt+Shift+S)',
+      title: DEFAULT_ACTION_TITLE,
     });
   } catch {
     // Ignore
+  }
+}
+
+/**
+ * Sets a tab-specific "PASTE" badge and tooltip on a newly opened Google tab,
+ * clearing them after 20 seconds, when the tab starts a navigation, or on close.
+ */
+async function showGooglePasteBadge(tabId: number): Promise<void> {
+  const state = createTabPasteBadgeState(
+    tabId,
+    Date.now(),
+    GOOGLE_PASTE_BADGE_TIMEOUT_MS,
+  );
+  let cleanedUp = false;
+
+  const cleanupListeners = () => {
+    if (cleanedUp) {
+      return;
+    }
+    cleanedUp = true;
+    clearTimeout(timeoutId);
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+    chrome.tabs.onRemoved.removeListener(onRemoved);
+  };
+
+  const clearAndCleanup = () => {
+    cleanupListeners();
+    void clearTabBadge(tabId);
+  };
+
+  const onUpdated = (
+    updatedTabId: number,
+    changeInfo: { status?: string },
+  ) => {
+    const decision = shouldClearPasteBadgeOnTabUpdate(
+      state,
+      updatedTabId,
+      changeInfo.status,
+      Date.now(),
+    );
+    if (decision.clear) {
+      clearAndCleanup();
+    }
+  };
+
+  const onRemoved = (closedTabId: number) => {
+    const decision = clearPasteBadgeOnTabClose(state, closedTabId);
+    if (decision.clear) {
+      cleanupListeners();
+    }
+  };
+
+  const timeoutId = setTimeout(() => {
+    if (state.active) {
+      state.active = false;
+      clearAndCleanup();
+    }
+  }, GOOGLE_PASTE_BADGE_TIMEOUT_MS);
+
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  chrome.tabs.onRemoved.addListener(onRemoved);
+
+  try {
+    await chrome.action.setBadgeText({
+      tabId,
+      text: GOOGLE_PASTE_BADGE_TEXT,
+    });
+    await chrome.action.setBadgeBackgroundColor({
+      tabId,
+      color: GOOGLE_PASTE_BADGE_COLOR,
+    });
+    await chrome.action.setTitle({
+      tabId,
+      title: GOOGLE_PASTE_BADGE_TITLE,
+    });
+  } catch {
+    cleanupListeners();
   }
 }
 
@@ -225,12 +312,24 @@ async function handleCaptureTrigger(tab?: chrome.tabs.Tab): Promise<void> {
   }
 }
 
-// Open onboarding page once when extension is freshly installed
+// Open onboarding page once when extension is freshly installed,
+// and revoke deprecated lens.google.com host permission on update.
 chrome.runtime.onInstalled.addListener((details) => {
   if (shouldOpenOnboarding(details.reason)) {
     void chrome.tabs.create({
       url: chrome.runtime.getURL('onboarding.html'),
     });
+  }
+  if (details.reason === 'update') {
+    void (async () => {
+      try {
+        await chrome.permissions.remove({
+          origins: [LEGACY_GOOGLE_LENS_ORIGIN],
+        });
+      } catch {
+        // Ignore errors if deprecated permission was not granted or cannot be removed
+      }
+    })();
   }
 });
 
@@ -269,7 +368,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 function monitorAndAutoAttachTab(
   tabId: number,
   windowId: number | undefined,
-  destination: ActionDestinationId,
+  destination: AutoAttachSiteId,
   dataUrl: string,
   target: AttachTargetConfig,
   t0: number,
@@ -736,7 +835,10 @@ chrome.runtime.onMessage.addListener(
             },
           );
 
-          const target = getAttachTarget(message.destination);
+          const autoAttachDest = isAutoAttachSite(message.destination)
+            ? message.destination
+            : null;
+          const target = autoAttachDest ? getAttachTarget(autoAttachDest) : null;
           const targetUrl =
             message.destination === 'google'
               ? DESTINATION_URLS.googleLensUrl
@@ -754,16 +856,18 @@ chrome.runtime.onMessage.addListener(
 
           let hasOriginPermission = false;
           let hasClipboardReadPermission = false;
-          try {
-            hasOriginPermission = await chrome.permissions.contains({
-              origins: [target.originPattern],
-            });
-            hasClipboardReadPermission = await chrome.permissions.contains({
-              permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
-            });
-          } catch {
-            hasOriginPermission = false;
-            hasClipboardReadPermission = false;
+          if (target) {
+            try {
+              hasOriginPermission = await chrome.permissions.contains({
+                origins: [target.originPattern],
+              });
+              hasClipboardReadPermission = await chrome.permissions.contains({
+                permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
+              });
+            } catch {
+              hasOriginPermission = false;
+              hasClipboardReadPermission = false;
+            }
           }
 
           const plan = planImageDestinationAction(
@@ -776,10 +880,11 @@ chrome.runtime.onMessage.addListener(
             `[DrawSearch][attach][t] permission check +${elapsed()}ms`,
             {
               destination: message.destination,
-              origin: target.originPattern,
+              origin: plan.originPattern,
               hasOriginPermission,
               hasClipboardReadPermission,
               runAutoAttach: plan.runAutoAttach,
+              usePasteBadgeHint: plan.usePasteBadgeHint,
             },
           );
 
@@ -799,24 +904,44 @@ chrome.runtime.onMessage.addListener(
             },
           );
 
-          if (!plan.runAutoAttach || typeof tabId !== 'number') {
-            sendResponse({ ok: true, autoAttachAttempted: false });
+          if (plan.usePasteBadgeHint) {
+            if (typeof tabId === 'number') {
+              void showGooglePasteBadge(tabId);
+            }
+            sendResponse({
+              ok: true,
+              autoAttachAttempted: false,
+              usePasteBadgeHint: true,
+            });
+            return;
+          }
+
+          if (!plan.runAutoAttach || !autoAttachDest || !target || typeof tabId !== 'number') {
+            sendResponse({
+              ok: true,
+              autoAttachAttempted: false,
+              usePasteBadgeHint: false,
+            });
             return;
           }
 
           const timings: AttachStageTimings = {
-            destination: message.destination,
+            destination: autoAttachDest,
             ok: false,
             clipboardMs: message.clipboardMs,
             tabCreatedMs,
             totalMs: tabCreatedMs,
           };
 
-          sendResponse({ ok: true, autoAttachAttempted: true });
+          sendResponse({
+            ok: true,
+            autoAttachAttempted: true,
+            usePasteBadgeHint: false,
+          });
           monitorAndAutoAttachTab(
             tabId,
             createdTab.windowId,
-            message.destination,
+            autoAttachDest,
             message.dataUrl,
             target,
             t0,

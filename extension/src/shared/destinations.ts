@@ -22,11 +22,21 @@ export const DEFAULT_AI_DESTINATION: AiDestinationId = 'claude';
 export const MAX_PREFILL_ENCODED_LENGTH = 1800;
 export const IMAGE_COPIED_PASTE_MESSAGE = 'Image copied. Press Ctrl+V in the chat box.';
 export const IMAGE_MODE_CLOSE_DELAY_MS = 2000;
+export const GOOGLE_IMAGE_PASTE_MESSAGE =
+  'Image copied. On the Google page, press Ctrl+V.';
+export const GOOGLE_IMAGE_CLOSE_DELAY_MS = 3000;
+export const GOOGLE_PASTE_BADGE_TEXT = 'PASTE';
+export const GOOGLE_PASTE_BADGE_COLOR = '#1a73e8';
+export const GOOGLE_PASTE_BADGE_TITLE =
+  'Image copied. Press Ctrl+V on the Google page.';
+export const GOOGLE_PASTE_BADGE_TIMEOUT_MS = 20000;
+export const DEFAULT_ACTION_TITLE = 'DrawSearch Capture (Alt+Shift+S)';
 export const READ_WITH_AI_PROMPT =
   'Transcribe all text in this image exactly, line by line, keeping the original order. Output only the text.';
 
 export const DESTINATION_URLS = {
   googleSearchTemplate: 'https://www.google.com/search?q={text}',
+  // Redirects to https://www.google.com/?olud= where Google shows "Search any image with Google Lens".
   googleLensUrl: 'https://lens.google.com/',
   claude: {
     id: 'claude' as const,
@@ -169,4 +179,96 @@ export function getDestinationLabel(destination: ActionDestinationId): string {
     return 'Google';
   }
   return DESTINATION_URLS[destination].label;
+}
+
+export interface TabPasteBadgeState {
+  tabId: number;
+  active: boolean;
+  createdAtMs: number;
+  timeoutMs: number;
+  initialLoadCompleted: boolean;
+}
+
+export type PasteBadgeDecision =
+  | { clear: false }
+  | { clear: true; reason: 'timeout' | 'navigation-started' | 'tab-closed' };
+
+export function createTabPasteBadgeState(
+  tabId: number,
+  createdAtMs: number,
+  timeoutMs = GOOGLE_PASTE_BADGE_TIMEOUT_MS,
+): TabPasteBadgeState {
+  return {
+    tabId,
+    active: true,
+    createdAtMs,
+    timeoutMs,
+    initialLoadCompleted: false,
+  };
+}
+
+export function getPasteBadgeRemainingMs(
+  state: TabPasteBadgeState,
+  nowMs: number,
+): number {
+  if (!state.active) {
+    return 0;
+  }
+  return Math.max(0, state.timeoutMs - (nowMs - state.createdAtMs));
+}
+
+export function shouldClearPasteBadgeOnTabUpdate(
+  state: TabPasteBadgeState,
+  updatedTabId: number,
+  status: string | undefined,
+  nowMs: number,
+): PasteBadgeDecision {
+  if (!state.active || updatedTabId !== state.tabId) {
+    return { clear: false };
+  }
+
+  if (nowMs - state.createdAtMs >= state.timeoutMs) {
+    state.active = false;
+    return { clear: true, reason: 'timeout' };
+  }
+
+  // Keep the badge through the initial lens.google.com -> www.google.com load/redirect.
+  if (!state.initialLoadCompleted) {
+    if (status === 'complete') {
+      state.initialLoadCompleted = true;
+    }
+    return { clear: false };
+  }
+
+  if (status === 'loading') {
+    state.active = false;
+    return { clear: true, reason: 'navigation-started' };
+  }
+
+  return { clear: false };
+}
+
+export function shouldClearPasteBadgeOnTimeout(
+  state: TabPasteBadgeState,
+  nowMs: number,
+): PasteBadgeDecision {
+  if (!state.active) {
+    return { clear: false };
+  }
+  if (nowMs - state.createdAtMs >= state.timeoutMs) {
+    state.active = false;
+    return { clear: true, reason: 'timeout' };
+  }
+  return { clear: false };
+}
+
+export function clearPasteBadgeOnTabClose(
+  state: TabPasteBadgeState,
+  closedTabId: number,
+): PasteBadgeDecision {
+  if (!state.active || closedTabId !== state.tabId) {
+    return { clear: false };
+  }
+  state.active = false;
+  return { clear: true, reason: 'tab-closed' };
 }

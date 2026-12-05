@@ -13,10 +13,12 @@
  *    confirm that an image preview or attachment element appeared within 3s.
  */
 
-import type { ActionDestinationId } from './destinations';
+import type { ActionDestinationId, AiDestinationId } from './destinations';
+
+export type AutoAttachSiteId = AiDestinationId;
 
 export interface AttachTargetConfig {
-  id: ActionDestinationId;
+  id: AutoAttachSiteId;
   label: string;
   originPattern: string;
   composerSelectors: string[];
@@ -30,6 +32,7 @@ export const ATTACH_WAIT_TIMEOUT_MS = 4000;
 export const ATTACH_DETECT_TIMEOUT_MS = 2500;
 export const TAB_ATTACH_WINDOW_MS = 20000;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
+export const LEGACY_GOOGLE_LENS_ORIGIN = 'https://lens.google.com/*' as const;
 
 export const GENERIC_ATTACHMENT_SELECTORS = [
   'img',
@@ -39,7 +42,7 @@ export const GENERIC_ATTACHMENT_SELECTORS = [
   'img[src^="data:"]',
 ] as const;
 
-export const ATTACH_TARGETS: Record<ActionDestinationId, AttachTargetConfig> = {
+export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
   chatgpt: {
     id: 'chatgpt',
     label: 'ChatGPT',
@@ -73,48 +76,39 @@ export const ATTACH_TARGETS: Record<ActionDestinationId, AttachTargetConfig> = {
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
   },
-  google: {
-    id: 'google',
-    label: 'Google Lens',
-    originPattern: 'https://lens.google.com/*',
-    composerSelectors: ['[role="textbox"]', 'textarea', 'body'],
-    fileInputSelectors: ['input[type="file"]'],
-    attachmentSelectors: ['img[src^="blob:"]', 'img[src^="data:"]'],
-    waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
-    detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
-  },
 };
 
-export const ORDERED_ATTACH_SITE_IDS: ActionDestinationId[] = [
+export const ORDERED_ATTACH_SITE_IDS: AutoAttachSiteId[] = [
   'chatgpt',
   'claude',
-  'google',
 ];
 
-export function getAttachTarget(
+export function isAutoAttachSite(
   destination: ActionDestinationId,
-): AttachTargetConfig {
-  return ATTACH_TARGETS[destination];
+): destination is AutoAttachSiteId {
+  return destination === 'chatgpt' || destination === 'claude';
 }
 
-export function getOriginPatternForDestination(
-  destination: ActionDestinationId,
-): string {
-  return ATTACH_TARGETS[destination].originPattern;
+export function getAttachTarget(siteId: AutoAttachSiteId): AttachTargetConfig {
+  return ATTACH_TARGETS[siteId];
+}
+
+export function getOriginPatternForDestination(siteId: AutoAttachSiteId): string {
+  return ATTACH_TARGETS[siteId].originPattern;
 }
 
 export function getRequestPermissionsPayload(
-  destination: ActionDestinationId,
+  siteId: AutoAttachSiteId,
 ): chrome.permissions.Permissions {
   return {
     permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
-    origins: [getOriginPatternForDestination(destination)],
+    origins: [getOriginPatternForDestination(siteId)],
   };
 }
 
 export function getPermissionsToRemoveOnDisable(
-  disabledSite: ActionDestinationId,
-  otherGrantedSites: ActionDestinationId[],
+  disabledSite: AutoAttachSiteId,
+  otherGrantedSites: AutoAttachSiteId[],
 ): chrome.permissions.Permissions {
   const stillHasOtherEnabledSite = otherGrantedSites.some(
     (site) => site !== disabledSite,
@@ -163,23 +157,36 @@ export function decodeDataUrlToBytes(dataUrl: string): DecodedDataUrl {
 export interface ImageActionPlan {
   openTab: boolean;
   runAutoAttach: boolean;
+  usePasteBadgeHint: boolean;
   showEnableAutoAttachLink: boolean;
-  originPattern: string;
+  originPattern: string | null;
 }
 
 /**
  * Pure permission decision logic for Image-mode destination clicks:
- * runs auto-attach only when both the site origin AND clipboardRead are granted.
+ * Google has no auto-attach and uses a tab-specific PASTE badge hint;
+ * ChatGPT and Claude run auto-attach only when both origin AND clipboardRead are granted.
  */
 export function planImageDestinationAction(
   destination: ActionDestinationId,
   hasOriginPermission: boolean,
   hasClipboardReadPermission = hasOriginPermission,
 ): ImageActionPlan {
+  if (!isAutoAttachSite(destination)) {
+    return {
+      openTab: true,
+      runAutoAttach: false,
+      usePasteBadgeHint: true,
+      showEnableAutoAttachLink: false,
+      originPattern: null,
+    };
+  }
+
   const canAutoAttach = hasOriginPermission && hasClipboardReadPermission;
   return {
     openTab: true,
     runAutoAttach: canAutoAttach,
+    usePasteBadgeHint: false,
     showEnableAutoAttachLink: !canAutoAttach,
     originPattern: getOriginPatternForDestination(destination),
   };

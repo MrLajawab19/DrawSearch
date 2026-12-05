@@ -309,9 +309,9 @@
       </section>
 
       <section class="card">
-        <h2>Auto-attach image (Optional)</h2>
+        <h2>Auto-attach image (Optional, ChatGPT &amp; Claude)</h2>
         <p>
-          By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. If you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Search</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>.
+          By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (For <strong>Search Google</strong>, DrawSearch copies your image and opens Google so you can press <kbd>Ctrl+V</kbd>.)
         </p>
         <div class="attach-list">
           <div class="attach-row">
@@ -332,16 +332,6 @@
             <div class="attach-actions">
               <button id="attach-enable-claude" class="btn" type="button">Enable</button>
               <button id="attach-disable-claude" class="btn-secondary" type="button" hidden>Disable</button>
-            </div>
-          </div>
-          <div class="attach-row">
-            <div class="attach-meta">
-              <div class="option-title">Google Lens (<code>lens.google.com</code>)</div>
-              <div id="attach-status-google" class="attach-status">Checking...</div>
-            </div>
-            <div class="attach-actions">
-              <button id="attach-enable-google" class="btn" type="button">Enable</button>
-              <button id="attach-disable-google" class="btn-secondary" type="button" hidden>Disable</button>
             </div>
           </div>
         </div>

@@ -43,6 +43,7 @@ export type ImageDestinationResponse =
   | {
       ok: true;
       autoAttachAttempted: boolean;
+      usePasteBadgeHint?: boolean;
     }
   | {
       ok: false;

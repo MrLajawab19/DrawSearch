@@ -143,10 +143,10 @@ describe('attachPlanner: serialized per-tab state machine {idle, injecting, done
 
   it('validates origin matching and stops once 20s window expires or tab closes', () => {
     expect(
-      doesUrlMatchOriginPattern('https://lens.google.com/', 'https://lens.google.com/*'),
+      doesUrlMatchOriginPattern('https://chatgpt.com/c/123', 'https://chatgpt.com/*'),
     ).toBe(true);
     expect(
-      doesUrlMatchOriginPattern('https://www.google.com/', 'https://lens.google.com/*'),
+      doesUrlMatchOriginPattern('https://www.google.com/', 'https://chatgpt.com/*'),
     ).toBe(false);
 
     const state = createTabAttachState(9, 'run-3', 1000, 20000);

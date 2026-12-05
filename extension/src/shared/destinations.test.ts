@@ -4,10 +4,21 @@ import {
   buildAiImageDestinationLink,
   buildAiPrompt,
   buildGoogleSearchUrl,
+  clearPasteBadgeOnTabClose,
+  createTabPasteBadgeState,
   DEFAULT_AI_DESTINATION,
   DESTINATION_URLS,
+  getPasteBadgeRemainingMs,
+  GOOGLE_IMAGE_CLOSE_DELAY_MS,
+  GOOGLE_IMAGE_PASTE_MESSAGE,
+  GOOGLE_PASTE_BADGE_COLOR,
+  GOOGLE_PASTE_BADGE_TEXT,
+  GOOGLE_PASTE_BADGE_TIMEOUT_MS,
+  GOOGLE_PASTE_BADGE_TITLE,
   MAX_PREFILL_ENCODED_LENGTH,
   READ_WITH_AI_PROMPT,
+  shouldClearPasteBadgeOnTabUpdate,
+  shouldClearPasteBadgeOnTimeout,
 } from './destinations';
 
 describe('Destinations: buildAiPrompt (FR-AI-3)', () => {
@@ -110,5 +121,68 @@ describe('Destinations: buildAiDestinationLink (FR-AI-1..3)', () => {
     expect(READ_WITH_AI_PROMPT).toBe(
       'Transcribe all text in this image exactly, line by line, keeping the original order. Output only the text.',
     );
+  });
+});
+
+describe('Destinations: Google tab PASTE badge timing & lifecycle', () => {
+  it('defines exact Google PASTE badge and 3s notice constants', () => {
+    expect(GOOGLE_PASTE_BADGE_TEXT).toBe('PASTE');
+    expect(GOOGLE_PASTE_BADGE_COLOR).toBe('#1a73e8');
+    expect(GOOGLE_PASTE_BADGE_TITLE).toBe(
+      'Image copied. Press Ctrl+V on the Google page.',
+    );
+    expect(GOOGLE_PASTE_BADGE_TIMEOUT_MS).toBe(20000);
+    expect(GOOGLE_IMAGE_PASTE_MESSAGE).toBe(
+      'Image copied. On the Google page, press Ctrl+V.',
+    );
+    expect(GOOGLE_IMAGE_CLOSE_DELAY_MS).toBe(3000);
+  });
+
+  it('keeps badge during initial redirect/load and clears after completion when navigation starts', () => {
+    const state = createTabPasteBadgeState(77, 1000, 20000);
+
+    // Other tabs are ignored
+    expect(
+      shouldClearPasteBadgeOnTabUpdate(state, 99, 'loading', 1100),
+    ).toEqual({ clear: false });
+
+    // Initial lens.google.com -> www.google.com load stays active
+    expect(
+      shouldClearPasteBadgeOnTabUpdate(state, 77, 'loading', 1200),
+    ).toEqual({ clear: false });
+    expect(
+      shouldClearPasteBadgeOnTabUpdate(state, 77, 'complete', 2500),
+    ).toEqual({ clear: false });
+    expect(state.initialLoadCompleted).toBe(true);
+    expect(state.active).toBe(true);
+
+    // Subsequent navigation on that tab clears the badge
+    expect(
+      shouldClearPasteBadgeOnTabUpdate(state, 77, 'loading', 5000),
+    ).toEqual({ clear: true, reason: 'navigation-started' });
+    expect(state.active).toBe(false);
+  });
+
+  it('clears the badge at the 20-second timeout or when the tab closes', () => {
+    const timedState = createTabPasteBadgeState(88, 1000, 20000);
+    expect(getPasteBadgeRemainingMs(timedState, 15000)).toBe(6000);
+    expect(shouldClearPasteBadgeOnTimeout(timedState, 20999)).toEqual({
+      clear: false,
+    });
+    expect(shouldClearPasteBadgeOnTimeout(timedState, 21000)).toEqual({
+      clear: true,
+      reason: 'timeout',
+    });
+    expect(getPasteBadgeRemainingMs(timedState, 22000)).toBe(0);
+
+    const closedState = createTabPasteBadgeState(99, 1000, 20000);
+    expect(clearPasteBadgeOnTabClose(closedState, 12)).toEqual({
+      clear: false,
+    });
+    expect(clearPasteBadgeOnTabClose(closedState, 99)).toEqual({
+      clear: true,
+      reason: 'tab-closed',
+    });
+    expect(closedState.active).toBe(false);
   });
 });

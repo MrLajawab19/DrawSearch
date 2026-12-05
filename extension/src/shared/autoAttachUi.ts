@@ -9,17 +9,17 @@ import {
   OPTIONAL_CLIPBOARD_READ_PERMISSION,
   ORDERED_ATTACH_SITE_IDS,
   ATTACH_TARGETS,
+  type AutoAttachSiteId,
 } from './attachTargets';
-import type { ActionDestinationId } from './destinations';
 
 export interface SitePermissionRowElements {
-  siteId: ActionDestinationId;
+  siteId: AutoAttachSiteId;
   statusEl: HTMLElement | null;
   enableBtn: HTMLButtonElement | null;
   disableBtn: HTMLButtonElement | null;
 }
 
-async function isSiteFullyGranted(siteId: ActionDestinationId): Promise<boolean> {
+async function isSiteFullyGranted(siteId: AutoAttachSiteId): Promise<boolean> {
   if (typeof chrome === 'undefined' || !chrome.permissions?.contains) {
     return false;
   }

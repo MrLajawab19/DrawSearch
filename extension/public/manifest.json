@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DrawSearch",
-  "version": "0.10.11",
+  "version": "0.10.12",
   "description": "Draw around any text, code, or error on a tab to extract locally, clean up code, copy, or send to Google, Claude, or ChatGPT.",
   "permissions": [
     "activeTab",
@@ -15,8 +15,7 @@
   ],
   "optional_host_permissions": [
     "https://claude.ai/*",
-    "https://chatgpt.com/*",
-    "https://lens.google.com/*"
+    "https://chatgpt.com/*"
   ],
   "options_ui": {
     "page": "options.html",
