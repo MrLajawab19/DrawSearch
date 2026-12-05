@@ -4,9 +4,10 @@ import zlib from 'node:zlib';
 
 const extensionRoot = path.resolve(import.meta.dirname, '..');
 const distDir = path.join(extensionRoot, 'dist');
+const releasesDir = path.join(extensionRoot, 'releases');
 const pkg = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.json'), 'utf8'));
 const zipName = `DrawSearch-${pkg.version}.zip`;
-const outputZipPath = path.join(extensionRoot, zipName);
+const outputZipPath = path.join(releasesDir, zipName);
 
 function buildCrc32Table() {
   const table = new Uint32Array(256);
@@ -152,12 +153,13 @@ function main() {
   }
 
   const zipBuffer = createZip(files);
+  fs.mkdirSync(releasesDir, { recursive: true });
   fs.writeFileSync(outputZipPath, zipBuffer);
 
   const ocrFiles = files.filter((f) => f.relPath.startsWith('ocr/')).map((f) => f.relPath);
   const mb = (zipBuffer.length / (1024 * 1024)).toFixed(2);
 
-  console.log(`Created ${zipName} (${zipBuffer.length} bytes / ${mb} MB) with ${files.length} entries.`);
+  console.log(`Created releases/${zipName} (${zipBuffer.length} bytes / ${mb} MB) with ${files.length} entries.`);
   console.log(`OCR files included (${ocrFiles.length}):`);
   for (const file of ocrFiles) {
     console.log(`  - ${file}`);
