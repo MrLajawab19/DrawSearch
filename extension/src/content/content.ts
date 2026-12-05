@@ -39,6 +39,12 @@ import type {
   ToggleOffResponse,
 } from '../shared/messages';
 import {
+  clampPanelPosition,
+  decidePanelPlacement,
+  placeAutomatically,
+  type PanelPlacementEvent,
+} from '../shared/panelPosition';
+import {
   buildDisclosureText,
   getEscapeAction,
   getPanelVisibility,
@@ -69,6 +75,8 @@ import {
   MIN_ADJUST_RECT_SIZE_PX,
   OCR_READJUST_DEBOUNCE_MS,
   OUTSIDE_DIM_OPACITY,
+  PANEL_COLLAPSED_WIDTH_PX,
+  PANEL_MIN_VISIBLE_HEADER_PX,
   RECT_BORDER_COLOR,
   RECT_BORDER_WIDTH_PX,
   RECT_CORNER_RADIUS_PX,
@@ -168,6 +176,8 @@ class DrawSearchOverlay {
   private headGlowSprite: HTMLCanvasElement | null = null;
 
   private resultPanel: HTMLDivElement | null = null;
+  private panelHeaderEl: HTMLDivElement | null = null;
+  private panelCollapseBtn: HTMLButtonElement | null = null;
   private cropPreviewCanvas: HTMLCanvasElement | null = null;
   private ocrStatusText: HTMLDivElement | null = null;
   private ocrTimingText: HTMLDivElement | null = null;
@@ -211,6 +221,7 @@ class DrawSearchOverlay {
     | 'draw'
     | 'resize'
     | 'move'
+    | 'panel-drag'
     | 'word-drag'
     | 'word-handle' = 'idle';
   private isShiftMode = false;
@@ -219,6 +230,10 @@ class DrawSearchOverlay {
   private adjustHandle: HandleId | null = null;
   private adjustStartPoint: Point = { x: 0, y: 0 };
   private adjustStartRect: BoundingBox = { x: 0, y: 0, width: 0, height: 0 };
+  private panelManualPosition: Point | null = null;
+  private isPanelCollapsed = false;
+  private panelDragStartPointer: Point = { x: 0, y: 0 };
+  private panelDragStartPos: Point = { x: 0, y: 0 };
   private ocrPhysicalWords: OcrWord[] = [];
   private ocrIndexedWords: IndexedWord[] = [];
   private ocrCssSpaceWidth = 8;
@@ -319,7 +334,7 @@ class DrawSearchOverlay {
         <span class="badge-keys">Draw to select · Drag handles to adjust · Hold <kbd>Shift</kbd> for rect · <kbd>Esc</kbd> to cancel</span>
       </div>
       <div id="result-panel" class="hidden image-mode" role="region" aria-label="Selection Actions">
-        <div class="panel-header">
+        <div id="panel-header" class="panel-header">
           <div class="header-left">
             <canvas id="crop-preview-canvas" width="168" height="112" title="Selection preview"></canvas>
             <div class="status-group">
@@ -333,7 +348,14 @@ class DrawSearchOverlay {
               </div>
             </div>
           </div>
-          <button id="back-to-image-btn" class="link-btn back-link-btn hidden" type="button">Back to image</button>
+          <div class="header-actions">
+            <button id="back-to-image-btn" class="link-btn back-link-btn hidden" type="button">Back to image</button>
+            <button id="panel-collapse-btn" class="panel-collapse-btn" type="button" aria-expanded="true" aria-label="Collapse panel" title="Collapse panel">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <line x1="3" y1="8" x2="13" y2="8"></line>
+              </svg>
+            </button>
+          </div>
         </div>
         <div id="paste-notice" class="paste-notice hidden" role="status">
           <span id="paste-notice-text"></span>
@@ -446,6 +468,12 @@ class DrawSearchOverlay {
     this.resultPanel = shadow.getElementById(
       'result-panel',
     ) as HTMLDivElement | null;
+    this.panelHeaderEl = shadow.getElementById(
+      'panel-header',
+    ) as HTMLDivElement | null;
+    this.panelCollapseBtn = shadow.getElementById(
+      'panel-collapse-btn',
+    ) as HTMLButtonElement | null;
     this.cropPreviewCanvas = shadow.getElementById(
       'crop-preview-canvas',
     ) as HTMLCanvasElement | null;
@@ -599,6 +627,10 @@ class DrawSearchOverlay {
     root.style.setProperty('--ds-rec-bg', CLASSIFIER_RECOMMENDED_BG);
     root.style.setProperty('--ds-rec-border', CLASSIFIER_RECOMMENDED_BORDER);
     root.style.setProperty('--ds-rec-glow', CLASSIFIER_RECOMMENDED_GLOW);
+    root.style.setProperty(
+      '--ds-panel-collapsed-width',
+      `${PANEL_COLLAPSED_WIDTH_PX}px`,
+    );
   }
 
   private createHeadGlowSprite(): HTMLCanvasElement | null {
@@ -748,6 +780,8 @@ class DrawSearchOverlay {
     this.wordTbSelectAllBtn = null;
     this.selectionRectEl = null;
     this.resultPanel = null;
+    this.panelHeaderEl = null;
+    this.panelCollapseBtn = null;
     this.cropPreviewCanvas = null;
     this.ocrStatusText = null;
     this.ocrTimingText = null;
@@ -861,7 +895,7 @@ class DrawSearchOverlay {
       );
       this.syncPhysicalFromCss(clamped);
       this.renderFinalSelection(false);
-      this.positionResultPanel(this.selectionState.cssBoundingBox);
+      this.positionResultPanel(this.selectionState.cssBoundingBox, 'window-resize');
       if (this.panelMode === 'text' && this.ocrPhysicalWords.length > 0) {
         this.rebuildCssWordsFromPhysical();
         this.renderWordSelectionNow();
@@ -1271,6 +1305,9 @@ class DrawSearchOverlay {
     this.clearQrDetection();
     this.clearClassifierHint();
     this.panelMode = 'idle';
+    this.panelManualPosition = null;
+    this.isPanelCollapsed = false;
+    this.updatePanelCollapseUi();
     this.selectionState = this.createEmptySelection();
     this.resetOcrState();
 
@@ -1291,6 +1328,7 @@ class DrawSearchOverlay {
 
     if (this.resultPanel) {
       this.resultPanel.classList.add('hidden');
+      this.resultPanel.classList.remove('dragging', 'collapsed');
     }
     if (this.pasteNoticeEl) {
       this.pasteNoticeEl.classList.add('hidden');
@@ -1504,41 +1542,108 @@ class DrawSearchOverlay {
     this.drawPlainRectangleToCanvas(this.cropPreviewCanvas);
   }
 
-  private positionResultPanel(cssBox: BoundingBox): void {
+  private getPanelSizeForPlacement(): { width: number; height: number } {
+    const viewport = this.getViewportSize();
+    if (this.isPanelCollapsed) {
+      return {
+        width: this.resultPanel?.offsetWidth || PANEL_COLLAPSED_WIDTH_PX,
+        height: this.resultPanel?.offsetHeight || 48,
+      };
+    }
+
+    if (
+      this.panelManualPosition &&
+      this.resultPanel &&
+      !this.resultPanel.classList.contains('hidden') &&
+      this.resultPanel.offsetWidth > 0 &&
+      this.resultPanel.offsetHeight > 0
+    ) {
+      return {
+        width: this.resultPanel.offsetWidth,
+        height: this.resultPanel.offsetHeight,
+      };
+    }
+
+    return {
+      width:
+        this.panelMode === 'image'
+          ? Math.min(380, viewport.width - 24)
+          : Math.min(440, viewport.width - 24),
+      height: this.panelMode === 'image' ? 240 : 380,
+    };
+  }
+
+  private applyPanelCoordinates(pos: Point): void {
+    if (!this.resultPanel) {
+      return;
+    }
+    this.resultPanel.style.left = `${Math.round(pos.x)}px`;
+    this.resultPanel.style.top = `${Math.round(pos.y)}px`;
+  }
+
+  private positionResultPanel(
+    cssBox: BoundingBox,
+    eventType: PanelPlacementEvent = 'mode-switch',
+  ): void {
     if (!this.resultPanel) {
       return;
     }
 
-    const panelWidth =
-      this.panelMode === 'image'
-        ? Math.min(380, window.innerWidth - 24)
-        : Math.min(440, window.innerWidth - 24);
-    const panelHeight = this.panelMode === 'image' ? 240 : 380;
-    const margin = 12;
-    const screenWidth = window.innerWidth;
-    const screenHeight = window.innerHeight;
-
-    let x = cssBox.x + cssBox.width + margin;
-    let y = cssBox.y;
-
-    if (x + panelWidth > screenWidth - margin) {
-      x = cssBox.x - panelWidth - margin;
+    const decision = decidePanelPlacement(
+      this.panelManualPosition !== null,
+      eventType,
+    );
+    if (decision.clearManualPosition) {
+      this.panelManualPosition = null;
     }
 
-    if (x < margin) {
-      x = Math.max(margin, Math.min(screenWidth - panelWidth - margin, cssBox.x));
-      y = cssBox.y + cssBox.height + margin;
-      if (y + panelHeight > screenHeight - margin) {
-        y = cssBox.y - panelHeight - margin;
-      }
+    const viewport = this.getViewportSize();
+    const panelSize = this.getPanelSizeForPlacement();
+
+    if (decision.strategy === 'keep-manual' && this.panelManualPosition) {
+      const clamped = clampPanelPosition(
+        this.panelManualPosition,
+        panelSize,
+        viewport,
+        PANEL_MIN_VISIBLE_HEADER_PX,
+      );
+      this.panelManualPosition = clamped;
+      this.applyPanelCoordinates(clamped);
+      return;
     }
 
-    x = Math.max(margin, Math.min(screenWidth - panelWidth - margin, x));
-    y = Math.max(margin, Math.min(screenHeight - panelHeight - margin, y));
-
-    this.resultPanel.style.left = `${Math.round(x)}px`;
-    this.resultPanel.style.top = `${Math.round(y)}px`;
+    const autoPos = placeAutomatically(cssBox, panelSize, viewport);
+    this.applyPanelCoordinates(autoPos);
   }
+
+  private updatePanelCollapseUi(): void {
+    if (this.resultPanel) {
+      this.resultPanel.classList.toggle('collapsed', this.isPanelCollapsed);
+    }
+    if (this.panelCollapseBtn) {
+      this.panelCollapseBtn.setAttribute(
+        'aria-expanded',
+        String(!this.isPanelCollapsed),
+      );
+      const label = this.isPanelCollapsed ? 'Expand panel' : 'Collapse panel';
+      this.panelCollapseBtn.setAttribute('aria-label', label);
+      this.panelCollapseBtn.title = label;
+      this.panelCollapseBtn.innerHTML = this.isPanelCollapsed
+        ? `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="8" x2="13" y2="8"></line><line x1="8" y1="3" x2="8" y2="13"></line></svg>`
+        : `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="8" x2="13" y2="8"></line></svg>`;
+    }
+  }
+
+  private onPanelCollapseClick = (): void => {
+    this.isPanelCollapsed = !this.isPanelCollapsed;
+    this.updatePanelCollapseUi();
+    if (this.selectionState.active) {
+      this.positionResultPanel(
+        this.selectionState.cssBoundingBox,
+        'toggle-collapse',
+      );
+    }
+  };
 
   private showPasteNotice(message: string, showAutoAttachLink: boolean): void {
     if (!this.pasteNoticeEl) {
@@ -1839,7 +1944,7 @@ class DrawSearchOverlay {
         this.qrOpenBtn.classList.toggle('hidden', !result.isHttpUrl);
       }
       this.qrBannerEl?.classList.remove('hidden');
-      this.positionResultPanel(this.selectionState.cssBoundingBox);
+      this.positionResultPanel(this.selectionState.cssBoundingBox, 'mode-switch');
     };
 
     if (typeof window.requestIdleCallback === 'function') {
@@ -1880,7 +1985,7 @@ class DrawSearchOverlay {
 
     this.applyPanelVisibility();
     this.setDisclosureDestination(this.defaultAiDestination);
-    this.positionResultPanel(this.selectionState.cssBoundingBox);
+    this.positionResultPanel(this.selectionState.cssBoundingBox, 'mode-switch');
   }
 
   private returnToImageMode = (): void => {
@@ -1951,7 +2056,10 @@ class DrawSearchOverlay {
 
     this.applyPanelVisibility();
     this.setDisclosureDestination(this.defaultAiDestination);
-    this.positionResultPanel(cssBoundingBox);
+    this.positionResultPanel(
+      cssBoundingBox,
+      preserveExistingText ? 'ocr-rerun' : 'mode-switch',
+    );
 
     try {
       const rawCrop = this.extractRawCropRgba();
@@ -2565,6 +2673,9 @@ class DrawSearchOverlay {
       return;
     }
 
+    this.panelManualPosition = null;
+    this.isPanelCollapsed = false;
+    this.updatePanelCollapseUi();
     this.syncPhysicalFromCss(cssBoundingBox);
     this.renderFinalSelection(true);
     this.enterImageMode();
@@ -2576,7 +2687,7 @@ class DrawSearchOverlay {
   ): void {
     this.syncPhysicalFromCss(nextCssBox);
     this.renderFinalSelection(false);
-    this.positionResultPanel(nextCssBox);
+    this.positionResultPanel(nextCssBox, 'resize-selection');
 
     if (this.panelMode === 'image') {
       this.clearQrDetection();
@@ -2623,6 +2734,54 @@ class DrawSearchOverlay {
       }
     }
   }
+
+  private isInteractiveHeaderTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) {
+      return false;
+    }
+    return target.closest('button, a, input, textarea, select, label') !== null;
+  }
+
+  private onPanelHeaderPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0 || !this.resultPanel || !this.panelHeaderEl) {
+      return;
+    }
+    if (this.isInteractiveHeaderTarget(e.target)) {
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    this.interactionMode = 'panel-drag';
+    this.activePointerId = e.pointerId;
+    this.panelDragStartPointer = { x: e.clientX, y: e.clientY };
+
+    const curLeft = parseFloat(this.resultPanel.style.left);
+    const curTop = parseFloat(this.resultPanel.style.top);
+    this.panelDragStartPos = {
+      x: Number.isFinite(curLeft) ? curLeft : this.resultPanel.offsetLeft,
+      y: Number.isFinite(curTop) ? curTop : this.resultPanel.offsetTop,
+    };
+
+    this.resultPanel.classList.add('dragging');
+
+    try {
+      this.panelHeaderEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Window capture fallback listeners will still handle release
+    }
+  };
+
+  private onPanelHeaderDblClick = (e: MouseEvent): void => {
+    if (this.isInteractiveHeaderTarget(e.target) || !this.selectionState.active) {
+      return;
+    }
+    this.positionResultPanel(
+      this.selectionState.cssBoundingBox,
+      'reset-header-dblclick',
+    );
+  };
 
   private isEventInsidePanel(e: Event): boolean {
     const path = e.composedPath();
@@ -2776,6 +2935,23 @@ class DrawSearchOverlay {
       return;
     }
 
+    if (this.interactionMode === 'panel-drag') {
+      const dx = e.clientX - this.panelDragStartPointer.x;
+      const dy = e.clientY - this.panelDragStartPointer.y;
+      const clamped = clampPanelPosition(
+        {
+          x: this.panelDragStartPos.x + dx,
+          y: this.panelDragStartPos.y + dy,
+        },
+        this.getPanelSizeForPlacement(),
+        this.getViewportSize(),
+        PANEL_MIN_VISIBLE_HEADER_PX,
+      );
+      this.panelManualPosition = clamped;
+      this.applyPanelCoordinates(clamped);
+      return;
+    }
+
     const pt = this.getCanvasPoint(e);
 
     if (this.interactionMode === 'word-handle' && this.activeWordHandle) {
@@ -2892,18 +3068,45 @@ class DrawSearchOverlay {
     this.interactionMode = 'idle';
     this.activePointerId = null;
     this.selectionRectEl?.classList.remove('moving');
+    this.resultPanel?.classList.remove('dragging');
     if (this.overlayRoot) {
       this.overlayRoot.style.cursor = 'crosshair';
     }
 
-    if (this.overlayRoot && pointerId !== null) {
+    if (pointerId !== null) {
       try {
-        if (this.overlayRoot.hasPointerCapture?.(pointerId)) {
+        if (this.overlayRoot?.hasPointerCapture?.(pointerId)) {
           this.overlayRoot.releasePointerCapture(pointerId);
         }
       } catch {
         // Ignore
       }
+      try {
+        if (this.panelHeaderEl?.hasPointerCapture?.(pointerId)) {
+          this.panelHeaderEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (mode === 'panel-drag') {
+      if (e && source === 'pointerup') {
+        const dx = e.clientX - this.panelDragStartPointer.x;
+        const dy = e.clientY - this.panelDragStartPointer.y;
+        const clamped = clampPanelPosition(
+          {
+            x: this.panelDragStartPos.x + dx,
+            y: this.panelDragStartPos.y + dy,
+          },
+          this.getPanelSizeForPlacement(),
+          this.getViewportSize(),
+          PANEL_MIN_VISIBLE_HEADER_PX,
+        );
+        this.panelManualPosition = clamped;
+        this.applyPanelCoordinates(clamped);
+      }
+      return;
     }
 
     if (mode === 'word-handle') {
@@ -3251,6 +3454,19 @@ class DrawSearchOverlay {
       'lostpointercapture',
       this.onLostPointerCapture,
     );
+    this.panelHeaderEl?.addEventListener(
+      'pointerdown',
+      this.onPanelHeaderPointerDown,
+    );
+    this.panelHeaderEl?.addEventListener(
+      'dblclick',
+      this.onPanelHeaderDblClick,
+    );
+    this.panelHeaderEl?.addEventListener(
+      'lostpointercapture',
+      this.onLostPointerCapture,
+    );
+    this.panelCollapseBtn?.addEventListener('click', this.onPanelCollapseClick);
     window.addEventListener('pointermove', this.onPointerMove, { capture: true });
     window.addEventListener('pointerup', this.onWindowPointerUp, {
       capture: true,
@@ -3331,6 +3547,22 @@ class DrawSearchOverlay {
     this.overlayRoot?.removeEventListener(
       'lostpointercapture',
       this.onLostPointerCapture,
+    );
+    this.panelHeaderEl?.removeEventListener(
+      'pointerdown',
+      this.onPanelHeaderPointerDown,
+    );
+    this.panelHeaderEl?.removeEventListener(
+      'dblclick',
+      this.onPanelHeaderDblClick,
+    );
+    this.panelHeaderEl?.removeEventListener(
+      'lostpointercapture',
+      this.onLostPointerCapture,
+    );
+    this.panelCollapseBtn?.removeEventListener(
+      'click',
+      this.onPanelCollapseClick,
     );
     window.removeEventListener('pointermove', this.onPointerMove, {
       capture: true,

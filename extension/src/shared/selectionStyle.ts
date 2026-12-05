@@ -120,3 +120,8 @@ export const WORD_HANDLE_FILL_COLOR = '#ffffff';
 export const WORD_HANDLE_STROKE_COLOR = 'rgba(37, 99, 235, 0.9)';
 export const WORD_HANDLE_GLOW_COLOR = 'rgba(96, 165, 250, 0.75)';
 export const WORD_HANDLE_GLOW_BLUR_PX = 10;
+
+/** Movable & collapsible result panel geometry constants. */
+export const PANEL_MIN_VISIBLE_HEADER_PX = 48;
+export const PANEL_COLLAPSED_WIDTH_PX = 250;
+export const PANEL_AUTO_MARGIN_PX = 12;
