@@ -26,7 +26,11 @@ import {
   type BoundingBox,
   type Point,
 } from '../shared/geometry';
-import { reconstructVisualLayout, type OcrWord } from '../shared/layout';
+import {
+  estimateCharWidth,
+  reconstructVisualLayout,
+  type OcrWord,
+} from '../shared/layout';
 import type {
   ExtensionMessage,
   ImageDestinationResponse,
@@ -82,7 +86,38 @@ import {
   STROKE_TAIL_ALPHA,
   STROKE_TAIL_COLOR_RGB,
   STROKE_TAIL_WIDTH_PX,
+  WORD_HANDLE_FILL_COLOR,
+  WORD_HANDLE_GLOW_BLUR_PX,
+  WORD_HANDLE_GLOW_COLOR,
+  WORD_HANDLE_HIT_SIZE_PX,
+  WORD_HANDLE_OFFSET_Y_PX,
+  WORD_HANDLE_RADIUS_PX,
+  WORD_HANDLE_STROKE_COLOR,
+  WORD_HIGHLIGHT_CORNER_RADIUS_PX,
+  WORD_LOW_CONFIDENCE_DASH_PATTERN,
+  WORD_LOW_CONFIDENCE_UNDERLINE_COLOR,
+  WORD_SELECTED_FILL_COLOR,
+  WORD_SELECTED_STROKE_COLOR,
+  WORD_UNSELECTED_FILL_COLOR,
+  WORD_UNSELECTED_STROKE_COLOR,
 } from '../shared/selectionStyle';
+import {
+  computeFloatingToolbarPosition,
+  extendSelection,
+  findWordIndexAtPoint,
+  getWordHandlePositions,
+  hitTestWordHandles,
+  moveHandle,
+  nearestWordIndex,
+  orderWordsInReadingOrder,
+  selectAll,
+  selectedText,
+  selectLine,
+  selectWord,
+  type IndexedWord,
+  type WordHandleId,
+  type WordSelectionRange,
+} from '../shared/wordSelection';
 import {
   buildOcrCandidates,
   computeOutsideWordBoxEdgeRatio,
@@ -117,6 +152,14 @@ class DrawSearchOverlay {
   private dimmedLayer: HTMLDivElement | null = null;
   private selectionCanvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private wordSelectionCanvas: HTMLCanvasElement | null = null;
+  private wordCtx: CanvasRenderingContext2D | null = null;
+  private wordFloatingToolbar: HTMLDivElement | null = null;
+  private wordTbCopyBtn: HTMLButtonElement | null = null;
+  private wordTbChatgptBtn: HTMLButtonElement | null = null;
+  private wordTbClaudeBtn: HTMLButtonElement | null = null;
+  private wordTbGoogleBtn: HTMLButtonElement | null = null;
+  private wordTbSelectAllBtn: HTMLButtonElement | null = null;
   private selectionRectEl: HTMLDivElement | null = null;
   private headGlowSprite: HTMLCanvasElement | null = null;
 
@@ -158,13 +201,31 @@ class DrawSearchOverlay {
   private disclosureSuffixEl: HTMLSpanElement | null = null;
   private footerHintEl: HTMLSpanElement | null = null;
 
-  private interactionMode: 'idle' | 'draw' | 'resize' | 'move' = 'idle';
+  private interactionMode:
+    | 'idle'
+    | 'draw'
+    | 'resize'
+    | 'move'
+    | 'word-drag'
+    | 'word-handle' = 'idle';
   private isShiftMode = false;
   private activePointerId: number | null = null;
   private currentPoints: Point[] = [];
   private adjustHandle: HandleId | null = null;
   private adjustStartPoint: Point = { x: 0, y: 0 };
   private adjustStartRect: BoundingBox = { x: 0, y: 0, width: 0, height: 0 };
+  private ocrPhysicalWords: OcrWord[] = [];
+  private ocrIndexedWords: IndexedWord[] = [];
+  private ocrCssSpaceWidth = 8;
+  private wordSelection: WordSelectionRange | null = null;
+  private isWordTextSyncPaused = false;
+  private activeWordHandle: WordHandleId | null = null;
+  private wordDragStartPoint: Point = { x: 0, y: 0 };
+  private wordDragAnchorIndex: number | null = null;
+  private wordDragHasMoved = false;
+  private lastWordClickAt = 0;
+  private lastWordClickIndex: number | null = null;
+  private wordRenderFrameId: number | null = null;
   private lastThumbnailUpdateMs = 0;
   private ocrReadjustTimer: number | null = null;
   private animFrameId: number | null = null;
@@ -237,6 +298,14 @@ class DrawSearchOverlay {
         <div class="ds-handle" data-handle="s"></div>
         <div class="ds-handle" data-handle="sw"></div>
         <div class="ds-handle" data-handle="w"></div>
+      </div>
+      <canvas id="word-selection-canvas"></canvas>
+      <div id="word-floating-toolbar" class="word-floating-toolbar hidden" role="toolbar" aria-label="Word selection actions">
+        <button id="word-tb-copy" class="word-tb-btn primary" type="button">Copy</button>
+        <button id="word-tb-chatgpt" class="word-tb-btn" type="button">Ask ChatGPT</button>
+        <button id="word-tb-claude" class="word-tb-btn" type="button">Ask Claude</button>
+        <button id="word-tb-google" class="word-tb-btn" type="button">Search Google</button>
+        <button id="word-tb-select-all" class="word-tb-btn" type="button">Select all</button>
       </div>
       <div id="status-hint">
         <span class="badge-dot"></span>
@@ -340,6 +409,28 @@ class DrawSearchOverlay {
       'selection-canvas',
     ) as HTMLCanvasElement | null;
     this.ctx = this.selectionCanvas?.getContext('2d') ?? null;
+    this.wordSelectionCanvas = shadow.getElementById(
+      'word-selection-canvas',
+    ) as HTMLCanvasElement | null;
+    this.wordCtx = this.wordSelectionCanvas?.getContext('2d') ?? null;
+    this.wordFloatingToolbar = shadow.getElementById(
+      'word-floating-toolbar',
+    ) as HTMLDivElement | null;
+    this.wordTbCopyBtn = shadow.getElementById(
+      'word-tb-copy',
+    ) as HTMLButtonElement | null;
+    this.wordTbChatgptBtn = shadow.getElementById(
+      'word-tb-chatgpt',
+    ) as HTMLButtonElement | null;
+    this.wordTbClaudeBtn = shadow.getElementById(
+      'word-tb-claude',
+    ) as HTMLButtonElement | null;
+    this.wordTbGoogleBtn = shadow.getElementById(
+      'word-tb-google',
+    ) as HTMLButtonElement | null;
+    this.wordTbSelectAllBtn = shadow.getElementById(
+      'word-tb-select-all',
+    ) as HTMLButtonElement | null;
     this.selectionRectEl = shadow.getElementById(
       'selection-rect',
     ) as HTMLDivElement | null;
@@ -595,6 +686,10 @@ class DrawSearchOverlay {
       cancelAnimationFrame(this.animFrameId);
       this.animFrameId = null;
     }
+    if (this.wordRenderFrameId !== null) {
+      cancelAnimationFrame(this.wordRenderFrameId);
+      this.wordRenderFrameId = null;
+    }
 
     this.unbindEvents();
     this.clearSelection();
@@ -607,6 +702,10 @@ class DrawSearchOverlay {
     if (this.selectionCanvas) {
       this.selectionCanvas.width = 0;
       this.selectionCanvas.height = 0;
+    }
+    if (this.wordSelectionCanvas) {
+      this.wordSelectionCanvas.width = 0;
+      this.wordSelectionCanvas.height = 0;
     }
     if (this.headGlowSprite) {
       this.headGlowSprite.width = 0;
@@ -629,6 +728,14 @@ class DrawSearchOverlay {
     this.dimmedLayer = null;
     this.selectionCanvas = null;
     this.ctx = null;
+    this.wordSelectionCanvas = null;
+    this.wordCtx = null;
+    this.wordFloatingToolbar = null;
+    this.wordTbCopyBtn = null;
+    this.wordTbChatgptBtn = null;
+    this.wordTbClaudeBtn = null;
+    this.wordTbGoogleBtn = null;
+    this.wordTbSelectAllBtn = null;
     this.selectionRectEl = null;
     this.resultPanel = null;
     this.cropPreviewCanvas = null;
@@ -727,6 +834,13 @@ class DrawSearchOverlay {
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.scale(dpr, dpr);
 
+    if (this.wordSelectionCanvas && this.wordCtx) {
+      this.wordSelectionCanvas.width = Math.round(cssWidth * dpr);
+      this.wordSelectionCanvas.height = Math.round(cssHeight * dpr);
+      this.wordCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.wordCtx.scale(dpr, dpr);
+    }
+
     if (this.selectionState.active) {
       const clamped = moveRect(
         this.selectionState.cssBoundingBox,
@@ -737,12 +851,334 @@ class DrawSearchOverlay {
       this.syncPhysicalFromCss(clamped);
       this.renderFinalSelection(false);
       this.positionResultPanel(this.selectionState.cssBoundingBox);
+      if (this.panelMode === 'text' && this.ocrPhysicalWords.length > 0) {
+        this.rebuildCssWordsFromPhysical();
+        this.renderWordSelectionNow();
+      }
     }
+  };
+
+  private isWordSelectionActive(): boolean {
+    return (
+      this.panelMode === 'text' &&
+      !this.isOcrRunning &&
+      this.ocrIndexedWords.length > 0
+    );
+  }
+
+  private clearWordSelectionState(): void {
+    if (this.wordRenderFrameId !== null) {
+      cancelAnimationFrame(this.wordRenderFrameId);
+      this.wordRenderFrameId = null;
+    }
+    this.ocrPhysicalWords = [];
+    this.ocrIndexedWords = [];
+    this.ocrCssSpaceWidth = 8;
+    this.wordSelection = null;
+    this.isWordTextSyncPaused = false;
+    this.activeWordHandle = null;
+    this.wordDragAnchorIndex = null;
+    this.wordDragHasMoved = false;
+    this.lastWordClickAt = 0;
+    this.lastWordClickIndex = null;
+
+    if (this.wordCtx && this.wordSelectionCanvas) {
+      const { width, height } = this.getViewportSize();
+      this.wordCtx.clearRect(0, 0, width, height);
+    }
+    this.wordFloatingToolbar?.classList.add('hidden');
+    if (this.wordTbCopyBtn) {
+      this.wordTbCopyBtn.classList.remove('copied');
+      this.wordTbCopyBtn.textContent = 'Copy';
+    }
+    this.selectionRectEl?.classList.remove('locked');
+  }
+
+  private rebuildCssWordsFromPhysical(): void {
+    if (this.ocrPhysicalWords.length === 0) {
+      this.ocrIndexedWords = [];
+      this.ocrCssSpaceWidth = 8;
+      return;
+    }
+    const { scaleX, scaleY } = this.getImageScaleRatios();
+    const cssWords: OcrWord[] = this.ocrPhysicalWords.map((w) => ({
+      text: w.text,
+      confidence: w.confidence,
+      bbox: {
+        x0: w.bbox.x0 / scaleX,
+        y0: w.bbox.y0 / scaleY,
+        x1: w.bbox.x1 / scaleX,
+        y1: w.bbox.y1 / scaleY,
+      },
+    }));
+    this.ocrIndexedWords = orderWordsInReadingOrder(cssWords);
+    this.ocrCssSpaceWidth = estimateCharWidth(cssWords);
+  }
+
+  private requestWordSelectionRender(): void {
+    if (this.wordRenderFrameId !== null) {
+      return;
+    }
+    this.wordRenderFrameId = requestAnimationFrame(() => {
+      this.wordRenderFrameId = null;
+      this.renderWordSelectionNow();
+    });
+  }
+
+  private renderWordSelectionNow(): void {
+    if (!this.wordCtx || !this.wordSelectionCanvas) {
+      return;
+    }
+
+    const { width: viewportWidth, height: viewportHeight } =
+      this.getViewportSize();
+    const ctx = this.wordCtx;
+    ctx.clearRect(0, 0, viewportWidth, viewportHeight);
+
+    const active = this.isWordSelectionActive();
+    this.selectionRectEl?.classList.toggle('locked', active);
+
+    if (!active) {
+      this.wordFloatingToolbar?.classList.add('hidden');
+      return;
+    }
+
+    const words = this.ocrIndexedWords;
+    const sel = this.wordSelection;
+    const selStart = sel ? sel.start : -1;
+    const selEnd = sel ? sel.end : -1;
+    const r = WORD_HIGHLIGHT_CORNER_RADIUS_PX;
+
+    ctx.save();
+
+    // 1. Batch unselected words (faint outline)
+    let hasUnselected = false;
+    ctx.beginPath();
+    for (let i = 0; i < words.length; i++) {
+      if (i >= selStart && i <= selEnd) continue;
+      const b = words[i].bbox;
+      const w = Math.max(1, b.x1 - b.x0);
+      const h = Math.max(1, b.y1 - b.y0);
+      ctx.roundRect(b.x0, b.y0, w, h, r);
+      hasUnselected = true;
+    }
+    if (hasUnselected) {
+      ctx.fillStyle = WORD_UNSELECTED_FILL_COLOR;
+      ctx.fill();
+      ctx.strokeStyle = WORD_UNSELECTED_STROKE_COLOR;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // 2. Batch selected words (soft light-blue fill)
+    if (sel && selEnd >= selStart) {
+      ctx.beginPath();
+      for (let i = selStart; i <= selEnd && i < words.length; i++) {
+        const b = words[i].bbox;
+        const w = Math.max(1, b.x1 - b.x0);
+        const h = Math.max(1, b.y1 - b.y0);
+        ctx.roundRect(b.x0, b.y0, w, h, r);
+      }
+      ctx.fillStyle = WORD_SELECTED_FILL_COLOR;
+      ctx.fill();
+      ctx.strokeStyle = WORD_SELECTED_STROKE_COLOR;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // 3. Batch low-confidence dotted underlines
+    let hasLowConf = false;
+    ctx.beginPath();
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (!w.lowConfidence) continue;
+      const y = w.bbox.y1 + 1;
+      ctx.moveTo(w.bbox.x0, y);
+      ctx.lineTo(w.bbox.x1, y);
+      hasLowConf = true;
+    }
+    if (hasLowConf) {
+      ctx.setLineDash([...WORD_LOW_CONFIDENCE_DASH_PATTERN]);
+      ctx.strokeStyle = WORD_LOW_CONFIDENCE_UNDERLINE_COLOR;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 4. Draw start & end circular white selection handles with soft glow
+    const handles = getWordHandlePositions(words, sel, WORD_HANDLE_OFFSET_Y_PX);
+    if (handles) {
+      ctx.shadowColor = WORD_HANDLE_GLOW_COLOR;
+      ctx.shadowBlur = WORD_HANDLE_GLOW_BLUR_PX;
+      ctx.fillStyle = WORD_HANDLE_FILL_COLOR;
+      ctx.strokeStyle = WORD_HANDLE_STROKE_COLOR;
+      ctx.lineWidth = 1.5;
+
+      for (const hp of [handles.start, handles.end]) {
+        ctx.beginPath();
+        ctx.arc(hp.x, hp.y, WORD_HANDLE_RADIUS_PX, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+    this.positionWordFloatingToolbar(viewportWidth, viewportHeight);
+  }
+
+  private getWordSelectionBoundingBox(): BoundingBox {
+    if (
+      !this.wordSelection ||
+      this.ocrIndexedWords.length === 0 ||
+      this.wordSelection.end < this.wordSelection.start
+    ) {
+      return this.selectionState.cssBoundingBox;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const end = Math.min(this.ocrIndexedWords.length - 1, this.wordSelection.end);
+    for (let i = Math.max(0, this.wordSelection.start); i <= end; i++) {
+      const b = this.ocrIndexedWords[i].bbox;
+      if (b.x0 < minX) minX = b.x0;
+      if (b.y0 < minY) minY = b.y0;
+      if (b.x1 > maxX) maxX = b.x1;
+      if (b.y1 > maxY) maxY = b.y1;
+    }
+
+    if (!Number.isFinite(minX)) {
+      return this.selectionState.cssBoundingBox;
+    }
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    };
+  }
+
+  private positionWordFloatingToolbar(
+    viewportWidth: number,
+    viewportHeight: number,
+  ): void {
+    const tb = this.wordFloatingToolbar;
+    if (!tb || !this.isWordSelectionActive()) {
+      tb?.classList.add('hidden');
+      return;
+    }
+
+    tb.classList.remove('hidden');
+    const tbWidth = tb.offsetWidth || 360;
+    const tbHeight = tb.offsetHeight || 34;
+    const anchorBox = this.getWordSelectionBoundingBox();
+    const pos = computeFloatingToolbarPosition(
+      anchorBox,
+      tbWidth,
+      tbHeight,
+      viewportWidth,
+      viewportHeight,
+    );
+    tb.style.left = `${pos.x}px`;
+    tb.style.top = `${pos.y}px`;
+  }
+
+  private applyWordSelectionChange(
+    nextSelection: WordSelectionRange | null,
+    syncText = true,
+  ): void {
+    this.wordSelection = nextSelection;
+    if (syncText) {
+      this.isWordTextSyncPaused = false;
+    }
+    this.syncPanelWithWordSelection();
+    this.requestWordSelectionRender();
+  }
+
+  private syncPanelWithWordSelection(): void {
+    if (!this.extractedTextArea || this.ocrIndexedWords.length === 0) {
+      return;
+    }
+
+    const selected = selectedText(
+      this.ocrIndexedWords,
+      this.wordSelection,
+      this.ocrCssSpaceWidth,
+    );
+    this.rawOcrText = selected;
+
+    if (!this.isWordTextSyncPaused) {
+      if (selected.length > 0) {
+        const classification = classifyCode(selected);
+        this.isCodeDetected = classification.isCode;
+        this.detectedLanguage = classification.language;
+        this.latestCleanResult = classification.isCode
+          ? cleanText(selected, { forceCode: true })
+          : null;
+
+        if (this.cleanupToggle) {
+          this.cleanupToggle.checked = classification.isCode;
+        }
+
+        this.extractedTextArea.value =
+          classification.isCode && this.latestCleanResult
+            ? this.latestCleanResult.cleaned
+            : selected;
+      } else {
+        this.isCodeDetected = false;
+        this.detectedLanguage = 'unknown';
+        this.latestCleanResult = null;
+        if (this.cleanupToggle) {
+          this.cleanupToggle.checked = false;
+        }
+        this.extractedTextArea.value = '';
+      }
+
+      this.refreshErrorIndicator();
+      this.applyPanelVisibility();
+    }
+
+    const hasSelectedText = (this.extractedTextArea.value.trim().length ?? 0) > 0;
+    if (this.wordTbCopyBtn) {
+      this.wordTbCopyBtn.disabled = !hasSelectedText;
+      this.wordTbCopyBtn.classList.remove('copied');
+      this.wordTbCopyBtn.textContent = 'Copy';
+    }
+    if (this.wordTbChatgptBtn) {
+      this.wordTbChatgptBtn.disabled = !hasSelectedText;
+    }
+    if (this.wordTbClaudeBtn) {
+      this.wordTbClaudeBtn.disabled = !hasSelectedText;
+    }
+    if (this.wordTbGoogleBtn) {
+      this.wordTbGoogleBtn.disabled = !hasSelectedText;
+    }
+
+    if (this.ocrStatusText && !this.isOcrRunning) {
+      const selectedCount =
+        this.wordSelection && this.wordSelection.end >= this.wordSelection.start
+          ? this.wordSelection.end - this.wordSelection.start + 1
+          : 0;
+      const total = this.ocrIndexedWords.length;
+      this.ocrStatusText.textContent =
+        selectedCount === total
+          ? `Found ${total} word${total === 1 ? '' : 's'}`
+          : `Selected ${selectedCount} of ${total} words`;
+    }
+  }
+
+  private selectAllWords = (): void => {
+    if (this.ocrIndexedWords.length === 0) {
+      return;
+    }
+    this.applyWordSelectionChange(selectAll(this.ocrIndexedWords.length), true);
   };
 
   private resetOcrState(): void {
     this.activeOcrSessionId++;
     this.isOcrRunning = false;
+    this.clearWordSelectionState();
     this.isCodeDetected = false;
     this.rawOcrText = '';
     this.latestCleanResult = null;
@@ -1427,6 +1863,7 @@ class DrawSearchOverlay {
     const preserveExistingText = Boolean(options.preserveExistingText);
     this.clearScheduledClose();
     this.clearReadjustOcrTimer();
+    this.clearWordSelectionState();
     this.clearQrDetection();
     this.clearClassifierHint();
     this.hidePasteNotice();
@@ -1644,7 +2081,19 @@ class DrawSearchOverlay {
         },
       }));
 
-      const rawText = reconstructVisualLayout(mappedWords).trim();
+      this.ocrPhysicalWords = mappedWords;
+      this.rebuildCssWordsFromPhysical();
+      this.wordSelection = selectAll(this.ocrIndexedWords.length);
+      this.isWordTextSyncPaused = false;
+
+      const rawText =
+        this.ocrIndexedWords.length > 0
+          ? selectedText(
+              this.ocrIndexedWords,
+              this.wordSelection,
+              this.ocrCssSpaceWidth,
+            )
+          : reconstructVisualLayout(mappedWords).trim();
 
       this.rawOcrText = rawText;
       this.extractedTextArea.disabled = false;
@@ -1678,12 +2127,15 @@ class DrawSearchOverlay {
         this.refreshErrorIndicator();
 
         if (this.ocrStatusText) {
-          this.ocrStatusText.textContent = `Found ${mappedWords.length} word${mappedWords.length === 1 ? '' : 's'}`;
+          this.ocrStatusText.textContent = `Found ${this.ocrIndexedWords.length} word${this.ocrIndexedWords.length === 1 ? '' : 's'}`;
         }
         this.applyPanelVisibility();
+        this.syncPanelWithWordSelection();
+        this.renderWordSelectionNow();
         this.extractedTextArea.focus();
         this.extractedTextArea.select();
       } else {
+        this.clearWordSelectionState();
         this.isCodeDetected = false;
         this.extractedTextArea.value = '';
         if (this.ocrStatusText) {
@@ -1741,6 +2193,7 @@ class DrawSearchOverlay {
   };
 
   private onTextAreaInput = (): void => {
+    this.isWordTextSyncPaused = true;
     this.refreshErrorIndicator();
     this.applyPanelVisibility();
   };
@@ -1815,9 +2268,15 @@ class DrawSearchOverlay {
     }
 
     const copied = await this.writePlainTextToClipboard(text);
-    if (copied && this.copyBtn && this.copyBtnText) {
-      this.copyBtn.classList.add('copied');
-      this.copyBtnText.textContent = '✓ Copied!';
+    if (copied) {
+      if (this.copyBtn && this.copyBtnText) {
+        this.copyBtn.classList.add('copied');
+        this.copyBtnText.textContent = '✓ Copied!';
+      }
+      if (this.wordTbCopyBtn) {
+        this.wordTbCopyBtn.classList.add('copied');
+        this.wordTbCopyBtn.textContent = '✓ Copied!';
+      }
       this.scheduleClose(320);
     }
   };
@@ -2116,10 +2575,14 @@ class DrawSearchOverlay {
   }
 
   private isEventInsidePanel(e: Event): boolean {
-    if (!this.resultPanel) {
-      return false;
+    const path = e.composedPath();
+    if (this.resultPanel && path.includes(this.resultPanel)) {
+      return true;
     }
-    return e.composedPath().includes(this.resultPanel);
+    if (this.wordFloatingToolbar && path.includes(this.wordFloatingToolbar)) {
+      return true;
+    }
+    return false;
   }
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -2134,32 +2597,82 @@ class DrawSearchOverlay {
     this.activePointerId = e.pointerId;
     this.isShiftMode = e.shiftKey;
 
-    if (this.selectionState.active) {
-      const hit = hitTest(
-        this.selectionState.cssBoundingBox,
-        pt,
-        HANDLE_HIT_SIZE_PX,
+    if (this.isWordSelectionActive()) {
+      const handles = getWordHandlePositions(
+        this.ocrIndexedWords,
+        this.wordSelection,
+        WORD_HANDLE_OFFSET_Y_PX,
       );
-      if (hit === 'move') {
-        this.interactionMode = 'move';
-        this.adjustHandle = null;
-        this.adjustStartPoint = pt;
-        this.adjustStartRect = { ...this.selectionState.cssBoundingBox };
-        this.selectionRectEl?.classList.remove('reveal');
-        this.selectionRectEl?.classList.add('moving');
+      const handleHit = hitTestWordHandles(pt, handles, WORD_HANDLE_HIT_SIZE_PX);
+      if (handleHit) {
+        this.interactionMode = 'word-handle';
+        this.activeWordHandle = handleHit;
         this.overlayRoot.style.cursor = 'grabbing';
-      } else if (hit !== 'none') {
-        this.interactionMode = 'resize';
-        this.adjustHandle = hit;
-        this.adjustStartPoint = pt;
-        this.adjustStartRect = { ...this.selectionState.cssBoundingBox };
-        this.selectionRectEl?.classList.remove('reveal');
-        this.overlayRoot.style.cursor = getCursorForHitTarget(hit);
-      } else {
+        try {
+          this.overlayRoot.setPointerCapture(e.pointerId);
+        } catch {
+          // Window capture fallback listeners will still handle release
+        }
+        return;
+      }
+
+      const box = this.selectionState.cssBoundingBox;
+      const insideRect =
+        pt.x >= box.x &&
+        pt.x <= box.x + box.width &&
+        pt.y >= box.y &&
+        pt.y <= box.y + box.height;
+      const wordHit = findWordIndexAtPoint(pt, this.ocrIndexedWords, 4);
+
+      if (insideRect || wordHit !== null) {
+        this.interactionMode = 'word-drag';
+        this.wordDragStartPoint = pt;
+        this.wordDragAnchorIndex = wordHit;
+        this.wordDragHasMoved = false;
+        this.overlayRoot.style.cursor = 'text';
+        try {
+          this.overlayRoot.setPointerCapture(e.pointerId);
+        } catch {
+          // Window capture fallback listeners will still handle release
+        }
+        return;
+      }
+    }
+
+    if (this.selectionState.active) {
+      if (this.panelMode === 'text') {
+        // Clicking outside locked Text-mode rectangle starts a fresh selection
         this.clearSelection();
         this.interactionMode = 'draw';
         this.currentPoints = [pt];
         this.requestActiveStrokeRender();
+      } else {
+        const hit = hitTest(
+          this.selectionState.cssBoundingBox,
+          pt,
+          HANDLE_HIT_SIZE_PX,
+        );
+        if (hit === 'move') {
+          this.interactionMode = 'move';
+          this.adjustHandle = null;
+          this.adjustStartPoint = pt;
+          this.adjustStartRect = { ...this.selectionState.cssBoundingBox };
+          this.selectionRectEl?.classList.remove('reveal');
+          this.selectionRectEl?.classList.add('moving');
+          this.overlayRoot.style.cursor = 'grabbing';
+        } else if (hit !== 'none') {
+          this.interactionMode = 'resize';
+          this.adjustHandle = hit;
+          this.adjustStartPoint = pt;
+          this.adjustStartRect = { ...this.selectionState.cssBoundingBox };
+          this.selectionRectEl?.classList.remove('reveal');
+          this.overlayRoot.style.cursor = getCursorForHitTarget(hit);
+        } else {
+          this.clearSelection();
+          this.interactionMode = 'draw';
+          this.currentPoints = [pt];
+          this.requestActiveStrokeRender();
+        }
       }
     } else {
       this.interactionMode = 'draw';
@@ -2179,6 +2692,24 @@ class DrawSearchOverlay {
       if (this.selectionState.active && this.overlayRoot) {
         if (this.isEventInsidePanel(e)) {
           this.overlayRoot.style.cursor = 'default';
+        } else if (this.isWordSelectionActive()) {
+          const pt = this.getCanvasPoint(e);
+          const handles = getWordHandlePositions(
+            this.ocrIndexedWords,
+            this.wordSelection,
+            WORD_HANDLE_OFFSET_Y_PX,
+          );
+          if (hitTestWordHandles(pt, handles, WORD_HANDLE_HIT_SIZE_PX)) {
+            this.overlayRoot.style.cursor = 'grab';
+          } else {
+            const box = this.selectionState.cssBoundingBox;
+            const insideRect =
+              pt.x >= box.x &&
+              pt.x <= box.x + box.width &&
+              pt.y >= box.y &&
+              pt.y <= box.y + box.height;
+            this.overlayRoot.style.cursor = insideRect ? 'text' : 'crosshair';
+          }
         } else {
           const hit = hitTest(
             this.selectionState.cssBoundingBox,
@@ -2196,6 +2727,59 @@ class DrawSearchOverlay {
     }
 
     const pt = this.getCanvasPoint(e);
+
+    if (this.interactionMode === 'word-handle' && this.activeWordHandle) {
+      const currentSel =
+        this.wordSelection ?? selectAll(this.ocrIndexedWords.length);
+      if (currentSel) {
+        const res = moveHandle(
+          currentSel,
+          this.activeWordHandle,
+          pt,
+          this.ocrIndexedWords,
+        );
+        this.activeWordHandle = res.activeHandle;
+        this.applyWordSelectionChange(res.selection, true);
+      }
+      return;
+    }
+
+    if (this.interactionMode === 'word-drag') {
+      if (
+        !this.wordDragHasMoved &&
+        Math.hypot(
+          pt.x - this.wordDragStartPoint.x,
+          pt.y - this.wordDragStartPoint.y,
+        ) < 4
+      ) {
+        return;
+      }
+      this.wordDragHasMoved = true;
+
+      const touchedIdx = findWordIndexAtPoint(pt, this.ocrIndexedWords, 4);
+      const box = this.selectionState.cssBoundingBox;
+      const insideRect =
+        pt.x >= box.x &&
+        pt.x <= box.x + box.width &&
+        pt.y >= box.y &&
+        pt.y <= box.y + box.height;
+      const targetIdx =
+        touchedIdx ??
+        (insideRect ? nearestWordIndex(pt, this.ocrIndexedWords) : null);
+
+      if (targetIdx !== null) {
+        if (this.wordDragAnchorIndex === null) {
+          this.wordDragAnchorIndex = targetIdx;
+        }
+        const range = extendSelection(
+          this.wordDragAnchorIndex,
+          targetIdx,
+          this.ocrIndexedWords.length,
+        );
+        this.applyWordSelectionChange(range, true);
+      }
+      return;
+    }
 
     if (this.interactionMode === 'draw') {
       this.isShiftMode = e.shiftKey;
@@ -2270,6 +2854,66 @@ class DrawSearchOverlay {
       } catch {
         // Ignore
       }
+    }
+
+    if (mode === 'word-handle') {
+      if (e && source === 'pointerup' && this.activeWordHandle && this.wordSelection) {
+        const pt = this.getCanvasPoint(e);
+        const res = moveHandle(
+          this.wordSelection,
+          this.activeWordHandle,
+          pt,
+          this.ocrIndexedWords,
+        );
+        this.applyWordSelectionChange(res.selection, true);
+      }
+      this.activeWordHandle = null;
+      return;
+    }
+
+    if (mode === 'word-drag') {
+      const moved = this.wordDragHasMoved;
+      const anchor = this.wordDragAnchorIndex;
+      this.wordDragHasMoved = false;
+      this.wordDragAnchorIndex = null;
+
+      if (!moved && e && source === 'pointerup') {
+        const pt = this.getCanvasPoint(e);
+        const hitIdx = findWordIndexAtPoint(pt, this.ocrIndexedWords, 4);
+        if (hitIdx !== null) {
+          const now = Date.now();
+          const isDoubleClick =
+            e.detail >= 2 ||
+            (this.lastWordClickIndex === hitIdx && now - this.lastWordClickAt <= 350);
+          if (isDoubleClick) {
+            this.lastWordClickAt = 0;
+            this.lastWordClickIndex = null;
+            this.applyWordSelectionChange(
+              selectLine(hitIdx, this.ocrIndexedWords),
+              true,
+            );
+          } else {
+            this.lastWordClickAt = now;
+            this.lastWordClickIndex = hitIdx;
+            this.applyWordSelectionChange(
+              selectWord(hitIdx, this.ocrIndexedWords.length),
+              true,
+            );
+          }
+        }
+      } else if (moved && e && source === 'pointerup' && anchor !== null) {
+        const pt = this.getCanvasPoint(e);
+        const touched =
+          findWordIndexAtPoint(pt, this.ocrIndexedWords, 4) ??
+          nearestWordIndex(pt, this.ocrIndexedWords);
+        if (touched !== null) {
+          this.applyWordSelectionChange(
+            extendSelection(anchor, touched, this.ocrIndexedWords.length),
+            true,
+          );
+        }
+      }
+      return;
     }
 
     if (mode === 'move' || mode === 'resize') {
@@ -2411,6 +3055,18 @@ class DrawSearchOverlay {
           void this.copyExtractedText();
           return;
         }
+      }
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === 'a' &&
+        focusedControl === null &&
+        this.isWordSelectionActive()
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.selectAllWords();
+        return;
       }
 
       if (focusedControl !== null) {
@@ -2569,6 +3225,11 @@ class DrawSearchOverlay {
     this.readWithAiBtn?.addEventListener('click', this.onReadWithAiClick);
     this.tryReadWithAiBtn?.addEventListener('click', this.onTryReadWithAiClick);
     this.copyBtn?.addEventListener('click', this.onCopyClick);
+    this.wordTbCopyBtn?.addEventListener('click', this.onCopyClick);
+    this.wordTbChatgptBtn?.addEventListener('click', this.onChatgptClick);
+    this.wordTbClaudeBtn?.addEventListener('click', this.onClaudeClick);
+    this.wordTbGoogleBtn?.addEventListener('click', this.onGoogleClick);
+    this.wordTbSelectAllBtn?.addEventListener('click', this.selectAllWords);
     this.copyMarkdownBtn?.addEventListener('click', this.onCopyMarkdownClick);
     this.explainErrorBtn?.addEventListener('click', this.onExplainErrorClick);
     this.googleBtn?.addEventListener('click', this.onGoogleClick);
@@ -2590,6 +3251,18 @@ class DrawSearchOverlay {
     this.readWithAiBtn?.addEventListener('mouseenter', this.onReadWithAiHover);
     this.readWithAiBtn?.addEventListener('focus', this.onReadWithAiHover);
     this.readWithAiBtn?.addEventListener('mouseleave', this.onActionLeave);
+
+    this.wordTbChatgptBtn?.addEventListener('mouseenter', this.onChatgptHover);
+    this.wordTbChatgptBtn?.addEventListener('focus', this.onChatgptHover);
+    this.wordTbChatgptBtn?.addEventListener('mouseleave', this.onActionLeave);
+
+    this.wordTbClaudeBtn?.addEventListener('mouseenter', this.onClaudeHover);
+    this.wordTbClaudeBtn?.addEventListener('focus', this.onClaudeHover);
+    this.wordTbClaudeBtn?.addEventListener('mouseleave', this.onActionLeave);
+
+    this.wordTbGoogleBtn?.addEventListener('mouseenter', this.onGoogleHover);
+    this.wordTbGoogleBtn?.addEventListener('focus', this.onGoogleHover);
+    this.wordTbGoogleBtn?.addEventListener('mouseleave', this.onActionLeave);
 
     this.explainErrorBtn?.addEventListener(
       'mouseenter',
@@ -2644,6 +3317,11 @@ class DrawSearchOverlay {
       this.onTryReadWithAiClick,
     );
     this.copyBtn?.removeEventListener('click', this.onCopyClick);
+    this.wordTbCopyBtn?.removeEventListener('click', this.onCopyClick);
+    this.wordTbChatgptBtn?.removeEventListener('click', this.onChatgptClick);
+    this.wordTbClaudeBtn?.removeEventListener('click', this.onClaudeClick);
+    this.wordTbGoogleBtn?.removeEventListener('click', this.onGoogleClick);
+    this.wordTbSelectAllBtn?.removeEventListener('click', this.selectAllWords);
     this.copyMarkdownBtn?.removeEventListener(
       'click',
       this.onCopyMarkdownClick,
@@ -2671,6 +3349,18 @@ class DrawSearchOverlay {
     this.readWithAiBtn?.removeEventListener('mouseenter', this.onReadWithAiHover);
     this.readWithAiBtn?.removeEventListener('focus', this.onReadWithAiHover);
     this.readWithAiBtn?.removeEventListener('mouseleave', this.onActionLeave);
+
+    this.wordTbChatgptBtn?.removeEventListener('mouseenter', this.onChatgptHover);
+    this.wordTbChatgptBtn?.removeEventListener('focus', this.onChatgptHover);
+    this.wordTbChatgptBtn?.removeEventListener('mouseleave', this.onActionLeave);
+
+    this.wordTbClaudeBtn?.removeEventListener('mouseenter', this.onClaudeHover);
+    this.wordTbClaudeBtn?.removeEventListener('focus', this.onClaudeHover);
+    this.wordTbClaudeBtn?.removeEventListener('mouseleave', this.onActionLeave);
+
+    this.wordTbGoogleBtn?.removeEventListener('mouseenter', this.onGoogleHover);
+    this.wordTbGoogleBtn?.removeEventListener('focus', this.onGoogleHover);
+    this.wordTbGoogleBtn?.removeEventListener('mouseleave', this.onActionLeave);
 
     this.explainErrorBtn?.removeEventListener(
       'mouseenter',

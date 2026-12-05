@@ -90,3 +90,24 @@ export const CLASSIFIER_HINT_MIXED = 'Looks like image + text';
 export const CLASSIFIER_RECOMMENDED_BG = 'linear-gradient(135deg, #0284c7, #0ea5e9)';
 export const CLASSIFIER_RECOMMENDED_BORDER = 'rgba(125, 211, 252, 0.85)';
 export const CLASSIFIER_RECOMMENDED_GLOW = '0 0 14px rgba(56, 189, 248, 0.45)';
+
+/** Text-mode word-level highlight & selection handle styling. */
+export const WORD_HIGHLIGHT_CORNER_RADIUS_PX = 3;
+export const WORD_SELECTED_FILL_COLOR = 'rgba(110, 170, 255, 0.35)';
+export const WORD_SELECTED_STROKE_COLOR = 'rgba(147, 197, 253, 0.65)';
+export const WORD_UNSELECTED_FILL_COLOR = 'rgba(148, 163, 184, 0.08)';
+export const WORD_UNSELECTED_STROKE_COLOR = 'rgba(203, 213, 225, 0.32)';
+
+/** Word confidence below this threshold gets a subtle dotted underline. */
+export const WORD_LOW_CONFIDENCE_THRESHOLD = 50;
+export const WORD_LOW_CONFIDENCE_UNDERLINE_COLOR = 'rgba(251, 191, 36, 0.78)';
+export const WORD_LOW_CONFIDENCE_DASH_PATTERN = [2, 3] as const;
+
+/** Start and end circular word selection handles (anchored below first/last selected word). */
+export const WORD_HANDLE_RADIUS_PX = 6;
+export const WORD_HANDLE_OFFSET_Y_PX = 6;
+export const WORD_HANDLE_HIT_SIZE_PX = 28;
+export const WORD_HANDLE_FILL_COLOR = '#ffffff';
+export const WORD_HANDLE_STROKE_COLOR = 'rgba(37, 99, 235, 0.9)';
+export const WORD_HANDLE_GLOW_COLOR = 'rgba(96, 165, 250, 0.75)';
+export const WORD_HANDLE_GLOW_BLUR_PX = 10;

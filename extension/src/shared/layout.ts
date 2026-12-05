@@ -77,7 +77,7 @@ export function estimateCharWidth(words: OcrWord[]): number {
   return Math.max(4, Math.min(avg, 30));
 }
 
-interface LineGroup {
+export interface VisualLineGroup {
   minY: number;
   maxY: number;
   words: OcrWord[];
@@ -86,7 +86,7 @@ interface LineGroup {
 /**
  * Tests whether a word vertically overlaps with an existing line.
  */
-function isSameVisualLine(word: OcrWord, line: LineGroup): boolean {
+function isSameVisualLine(word: OcrWord, line: VisualLineGroup): boolean {
   const wordHeight = word.bbox.y1 - word.bbox.y0;
   const lineHeight = line.maxY - line.minY;
   const overlap =
@@ -102,21 +102,14 @@ function isSameVisualLine(word: OcrWord, line: LineGroup): boolean {
 }
 
 /**
- * FR-OCR-3: Groups words into visual lines by vertical position,
- * sorts each line left to right, and preserves indentation and horizontal spacing.
+ * Groups words into top-to-bottom visual lines with each line sorted left to right.
  */
-export function reconstructVisualLayout(
-  words: OcrWord[],
-  options: LayoutOptions = {},
-): string {
+export function groupWordsIntoLines(words: OcrWord[]): VisualLineGroup[] {
   if (words.length === 0) {
-    return '';
+    return [];
   }
 
-  // 1. Group words into lines
-  const lines: LineGroup[] = [];
-
-  // Sort by vertical position (y0) initially
+  const lines: VisualLineGroup[] = [];
   const sortedByY = [...words].sort((a, b) => a.bbox.y0 - b.bbox.y0);
 
   for (const word of sortedByY) {
@@ -137,8 +130,28 @@ export function reconstructVisualLayout(
     matchedLine.words.push(word);
   }
 
-  // Sort lines top to bottom by their vertical midpoint
   lines.sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2);
+
+  for (const line of lines) {
+    line.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+  }
+
+  return lines;
+}
+
+/**
+ * FR-OCR-3: Groups words into visual lines by vertical position,
+ * sorts each line left to right, and preserves indentation and horizontal spacing.
+ */
+export function reconstructVisualLayout(
+  words: OcrWord[],
+  options: LayoutOptions = {},
+): string {
+  if (words.length === 0) {
+    return '';
+  }
+
+  const lines = groupWordsIntoLines(words);
 
   // 2. Determine global left margin and character/space width
   let minLeft = Infinity;
@@ -154,9 +167,6 @@ export function reconstructVisualLayout(
   const renderedLines: string[] = [];
 
   for (const line of lines) {
-    // Sort words left to right
-    line.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
-
     let lineText = '';
     let currentX = minLeft;
 
