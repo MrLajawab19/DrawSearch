@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DrawSearch Settings</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --surface-muted: #f1f5f9;
+        --text: #0f172a;
+        --text-muted: #475569;
+        --border: #e2e8f0;
+        --accent: #0284c7;
+        --accent-hover: #0369a1;
+        --accent-soft: rgba(2, 132, 199, 0.1);
+        --kbd-bg: #e2e8f0;
+        --kbd-border: #cbd5e1;
+        --ok: #16a34a;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0b1120;
+          --surface: #0f172a;
+          --surface-muted: #1e293b;
+          --text: #f8fafc;
+          --text-muted: #94a3b8;
+          --border: rgba(255, 255, 255, 0.14);
+          --accent: #38bdf8;
+          --accent-hover: #0ea5e9;
+          --accent-soft: rgba(56, 189, 248, 0.14);
+          --kbd-bg: rgba(255, 255, 255, 0.1);
+          --kbd-border: rgba(255, 255, 255, 0.22);
+          --ok: #4ade80;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+        padding: 36px 20px 56px;
+      }
+
+      .container {
+        max-width: 680px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      header {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 22px 26px;
+      }
+
+      h1 {
+        font-size: 22px;
+        font-weight: 700;
+      }
+
+      .subtitle {
+        font-size: 13.5px;
+        color: var(--text-muted);
+        margin-top: 4px;
+      }
+
+      section.card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 20px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      h2 {
+        font-size: 16px;
+        font-weight: 600;
+      }
+
+      p {
+        font-size: 13.5px;
+        color: var(--text-muted);
+      }
+
+      kbd,
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        background: var(--kbd-bg);
+        border: 1px solid var(--kbd-border);
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: 12.5px;
+        color: var(--text);
+      }
+
+      .shortcut-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 16px;
+      }
+
+      .shortcut-value {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 14px;
+      }
+
+      .btn {
+        background: var(--accent);
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        background: var(--accent-hover);
+      }
+
+      .fallback-box {
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      .fallback-box.hidden {
+        display: none;
+      }
+
+      .radio-group {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .radio-option {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+        cursor: pointer;
+      }
+
+      .radio-option input {
+        accent-color: var(--accent);
+        width: 16px;
+        height: 16px;
+        cursor: pointer;
+      }
+
+      .option-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .option-desc {
+        font-size: 12.5px;
+        color: var(--text-muted);
+      }
+
+      .save-status {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ok);
+        min-height: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <header>
+        <h1>DrawSearch Settings</h1>
+        <p class="subtitle">Configure your capture shortcut and default AI assistant.</p>
+      </header>
+
+      <section class="card">
+        <h2>Capture Shortcut</h2>
+        <div class="shortcut-row">
+          <div class="shortcut-value">
+            <span>Current shortcut:</span>
+            <kbd id="current-shortcut">Alt+Shift+S</kbd>
+          </div>
+          <button id="change-shortcut-btn" class="btn" type="button">Change shortcut</button>
+        </div>
+        <p>
+          Chrome only lets users change extension shortcuts on its own shortcuts page.
+        </p>
+        <div id="shortcut-fallback" class="fallback-box hidden">
+          Could not open Chrome's shortcuts tab automatically. Copy and paste this address into Chrome's address bar:
+          <code>chrome://extensions/shortcuts</code>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Default AI Destination</h2>
+        <p>
+          Used when you press <kbd>Enter</kbd> in the optional question box or click <strong>Explain error</strong>. Synced across your Chrome profile via <code>chrome.storage.sync</code>.
+        </p>
+        <div class="radio-group" role="radiogroup" aria-label="Default AI assistant">
+          <label class="radio-option">
+            <input type="radio" name="default-ai" value="claude" />
+            <div>
+              <div class="option-title">Claude</div>
+              <div class="option-desc">claude.ai/new</div>
+            </div>
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="default-ai" value="chatgpt" />
+            <div>
+              <div class="option-title">ChatGPT</div>
+              <div class="option-desc">chatgpt.com</div>
+            </div>
+          </label>
+        </div>
+        <div id="save-status" class="save-status" role="status" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/options/options.ts"></script>
+  </body>
+</html>

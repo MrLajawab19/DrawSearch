@@ -229,7 +229,7 @@
           <span>or click the <strong>DrawSearch</strong> icon in your Chrome toolbar.</span>
         </div>
         <p class="note">
-          To customize this shortcut later, open <code>chrome://extensions/shortcuts</code> in Chrome's address bar and update <strong>DrawSearch</strong>.
+          To customize this shortcut later, open <code>chrome://extensions/shortcuts</code> in Chrome's address bar and update <strong>DrawSearch</strong>. To choose your default AI assistant (Claude or ChatGPT) or view shortcut settings, right-click the DrawSearch toolbar icon and choose <strong>Options</strong> (or open <a href="options.html">Settings</a>).
         </p>
       </section>
 
@@ -240,21 +240,21 @@
             <div class="step-num">Step 1</div>
             <h3>Draw</h3>
             <p>
-              The visible tab freezes in memory. Draw a freehand shape around anything, or hold <kbd>Shift</kbd> to draw a rectangle.
+              The visible tab freezes in memory. Draw a freehand shape (or hold <kbd>Shift</kbd> while dragging); on release, DrawSearch snaps it to a clean rectangle.
             </p>
           </div>
           <div class="step">
             <div class="step-num">Step 2</div>
             <h3>Pick</h3>
             <p>
-              Offline OCR reads text inside your shape, repairs common code issues, and flags errors or stack traces automatically.
+              Start in <strong>Image mode</strong> with an instant thumbnail of your rectangle—or click <strong>Select text</strong> when you want bundled offline OCR to read text, fix code formatting, and detect errors.
             </p>
           </div>
           <div class="step">
             <div class="step-num">Step 3</div>
             <h3>Act</h3>
             <p>
-              Copy plain text, Markdown, or a masked PNG image—or click Search Google, Ask Claude, Ask ChatGPT, or Explain error.
+              In Image mode, copy the PNG or click <strong>Ask ChatGPT</strong>, <strong>Ask Claude</strong>, or <strong>Search Google</strong> (copies the PNG to your clipboard for you to press <kbd>Ctrl+V</kbd>). In Text mode, copy text or Markdown, or send text to Google, Claude, or ChatGPT.
             </p>
           </div>
         </div>
@@ -266,17 +266,18 @@
           <div class="split-box">
             <h3 class="label-local">Runs Locally on Your Device</h3>
             <ul>
-              <li>Visible tab screenshot stays in browser RAM only and is cleared on close.</li>
-              <li>Offline OCR runs locally inside an extension worker with bundled models.</li>
-              <li>Code cleanup, language detection, bracket checks, and error detection run offline.</li>
-              <li>Copy, Copy Markdown, and Copy image write only to your local clipboard.</li>
+              <li>Visible tab screenshot and cropped rectangle stay in browser RAM only and are cleared on close.</li>
+              <li>Offline OCR runs only when you click <strong>Select text</strong>, locally inside an extension worker with bundled models.</li>
+              <li>Code cleanup, language detection, bracket checks, and error detection run offline in Text mode.</li>
+              <li><strong>Copy image</strong>, <strong>Copy text</strong>, and <strong>Copy Markdown</strong> write only to your local clipboard. Settings save only your default AI choice in Chrome sync storage.</li>
             </ul>
           </div>
           <div class="split-box">
             <h3 class="label-click">Sent Only When You Click</h3>
             <ul>
               <li>Nothing leaves your browser automatically.</li>
-              <li>Text or an optional question is sent only when you click <strong>Search Google</strong>, <strong>Ask Claude</strong>, <strong>Ask ChatGPT</strong>, or <strong>Explain error</strong>.</li>
+              <li>In <strong>Image mode</strong>, clicking Google, Claude, or ChatGPT puts the selection PNG on your clipboard and opens the site (plus an optional <code>?q=</code> question) so you can paste with <kbd>Ctrl+V</kbd>.</li>
+              <li>In <strong>Text mode</strong>, extracted text leaves your device only when you click <strong>Search Google</strong>, <strong>Ask Claude</strong>, <strong>Ask ChatGPT</strong>, or <strong>Explain error</strong>.</li>
               <li>No accounts, no analytics, and no remote scripts.</li>
             </ul>
           </div>

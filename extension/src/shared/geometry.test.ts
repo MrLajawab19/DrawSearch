@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoClosePolygon,
+  boundingRect,
   computeBoundingBox,
   createRectanglePolygon,
   cssToImageBoundingBox,
@@ -200,6 +201,58 @@ describe('Geometry: Coordinate Scaling & Browser Zoom', () => {
       y: 38,
       width: 188,
       height: 376,
+    });
+  });
+});
+
+describe('Geometry: boundingRect', () => {
+  it('computes axis-aligned bounding rectangle clamped to viewport bounds', () => {
+    const polygon = [
+      { x: -20, y: 15 },
+      { x: 250, y: -10 },
+      { x: 1400, y: 950 },
+      { x: 40, y: 600 },
+    ];
+    expect(boundingRect(polygon, 1280, 720)).toEqual({
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 720,
+    });
+  });
+
+  it('preserves interior polygon bounds without expansion', () => {
+    const stroke = [
+      { x: 120, y: 80 },
+      { x: 310, y: 95 },
+      { x: 290, y: 240 },
+      { x: 110, y: 210 },
+    ];
+    expect(boundingRect(stroke, 1280, 720)).toEqual({
+      x: 110,
+      y: 80,
+      width: 200,
+      height: 160,
+    });
+  });
+
+  it('returns zero rectangle for empty points, out-of-bounds shapes, or invalid viewport', () => {
+    expect(boundingRect([], 1280, 720)).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(
+      boundingRect(
+        [
+          { x: -50, y: -30 },
+          { x: -10, y: -5 },
+        ],
+        1280,
+        720,
+      ),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(boundingRect([{ x: 10, y: 10 }, { x: 50, y: 50 }], 0, 720)).toEqual({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
     });
   });
 });

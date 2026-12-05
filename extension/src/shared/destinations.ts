@@ -20,9 +20,12 @@ export interface AiDestinationConfig {
 
 export const DEFAULT_AI_DESTINATION: AiDestinationId = 'claude';
 export const MAX_PREFILL_ENCODED_LENGTH = 1800;
+export const IMAGE_COPIED_PASTE_MESSAGE = 'Image copied. Press Ctrl+V in the chat box.';
+export const IMAGE_MODE_CLOSE_DELAY_MS = 2000;
 
 export const DESTINATION_URLS = {
   googleSearchTemplate: 'https://www.google.com/search?q={text}',
+  googleLensUrl: 'https://lens.google.com/',
   claude: {
     id: 'claude' as const,
     label: 'Claude',
@@ -37,6 +40,7 @@ export const DESTINATION_URLS = {
   },
 } as const satisfies {
   googleSearchTemplate: string;
+  googleLensUrl: string;
   claude: AiDestinationConfig;
   chatgpt: AiDestinationConfig;
 };
@@ -109,6 +113,49 @@ export function buildAiDestinationLink(
 
   return {
     prompt,
+    url: config.baseUrl,
+    usedPrefill: false,
+    destinationLabel: config.label,
+  };
+}
+
+export interface AiImageLinkResult {
+  url: string;
+  usedPrefill: boolean;
+  destinationLabel: string;
+}
+
+/**
+ * Builds destination URL when sending a copied image in Image mode.
+ * If the optional question is filled and short enough, puts it in `?q=`;
+ * otherwise opens the assistant's base URL for pasting the image.
+ */
+export function buildAiImageDestinationLink(
+  destinationId: AiDestinationId,
+  question?: string,
+  maxEncodedLength = MAX_PREFILL_ENCODED_LENGTH,
+): AiImageLinkResult {
+  const config = DESTINATION_URLS[destinationId];
+  const cleanQuestion = (question ?? '').trim();
+
+  if (!cleanQuestion) {
+    return {
+      url: config.baseUrl,
+      usedPrefill: false,
+      destinationLabel: config.label,
+    };
+  }
+
+  const encoded = encodeURIComponent(cleanQuestion);
+  if (encoded.length < maxEncodedLength) {
+    return {
+      url: config.prefillTemplate.replace('{text}', encoded),
+      usedPrefill: true,
+      destinationLabel: config.label,
+    };
+  }
+
+  return {
     url: config.baseUrl,
     usedPrefill: false,
     destinationLabel: config.label,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAiDestinationLink,
+  buildAiImageDestinationLink,
   buildAiPrompt,
   buildGoogleSearchUrl,
   DEFAULT_AI_DESTINATION,
@@ -91,5 +92,19 @@ describe('Destinations: buildAiDestinationLink (FR-AI-1..3)', () => {
   it('returns null when both text and question are empty', () => {
     expect(buildAiDestinationLink('claude', '', '')).toBeNull();
     expect(buildAiDestinationLink('chatgpt', '   ', '   ')).toBeNull();
+  });
+
+  it('builds image-mode destination URL with baseUrl or optional ?q= question prefill', () => {
+    expect(buildAiImageDestinationLink('claude')).toEqual({
+      url: 'https://claude.ai/new',
+      usedPrefill: false,
+      destinationLabel: 'Claude',
+    });
+    expect(buildAiImageDestinationLink('chatgpt', 'What is this chart?')).toEqual({
+      url: `https://chatgpt.com/?q=${encodeURIComponent('What is this chart?')}`,
+      usedPrefill: true,
+      destinationLabel: 'ChatGPT',
+    });
+    expect(DESTINATION_URLS.googleLensUrl).toBe('https://lens.google.com/');
   });
 });

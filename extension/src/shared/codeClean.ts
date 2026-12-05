@@ -15,6 +15,34 @@ export interface DetectCodeResult {
   confidence: number;
 }
 
+export interface CodeClassification {
+  isCode: boolean;
+  confidence: number;
+  language: string;
+}
+
+/**
+ * Classifies text as code only when detectCode is confident AND a known
+ * programming language is identified (avoiding false positives on noisy OCR).
+ */
+export function classifyCode(text: string): CodeClassification {
+  const detection = detectCode(text);
+  if (!detection.isCode) {
+    return {
+      isCode: false,
+      confidence: detection.confidence,
+      language: 'unknown',
+    };
+  }
+
+  const language = guessLanguage(text);
+  return {
+    isCode: language !== 'unknown',
+    confidence: detection.confidence,
+    language,
+  };
+}
+
 export interface CodeChange {
   step: 'line-numbers' | 'prompts' | 'quotes' | 'indentation' | 'lookalikes';
   line: number;
@@ -793,7 +821,7 @@ export function guessLanguage(text: string): string {
   if (
     /\b(const|let|var)\s+\w+\s*=/.test(trimmed) ||
     /\bfunction\s+\w+\s*\(/.test(trimmed) ||
-    /=>/.test(trimmed) ||
+    /(?:\([^)\n]*\)|[a-z_$][\w$]*)\s*(?<![=<>!])=>\s*(?:\{|\(|[a-z0-9_$"'`])/.test(trimmed) ||
     /\bconsole\.log\s*\(/.test(trimmed) ||
     /\bimport\s+.*\s+from\s+['"]/.test(trimmed)
   ) {

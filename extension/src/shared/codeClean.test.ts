@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkBrackets,
+  classifyCode,
   cleanText,
   detectCode,
   fixIndentation,
@@ -166,5 +167,36 @@ describe('codeClean: cleanText integration', () => {
     expect(res.cleaned).toBe(prose);
     expect(res.changes).toEqual([]);
     expect(res.language).toBe('unknown');
+  });
+});
+
+describe('codeClean: classifyCode false-positive guard', () => {
+  it('flags code only when detectCode is confident and guessLanguage is known', () => {
+    const tsCode = [
+      'export function add(a: number, b: number): number {',
+      '  return a + b;',
+      '}',
+    ].join('\n');
+    const res = classifyCode(tsCode);
+    expect(res.isCode).toBe(true);
+    expect(res.language).toBe('typescript');
+  });
+
+  it('does not flag noisy OCR from a video thumbnail or ad as code', () => {
+    const noisyThumbnailOcr = [
+      '5 INSANE TRICKS!! (2026) | {FULL GUIDE}',
+      '> WATCH NOW -> 14:28 | 4K UHD',
+      '$1,299 SETUP?! #fyp [NEW] ==> CLICK!',
+    ].join('\n');
+    const noisyAdOcr = [
+      'LIMITED SALE {50% OFF} -> TODAY ONLY!',
+      '1. Free shipping on orders > $49 (terms apply)',
+      '2. Use code: SAVE50 == Get yours now!',
+    ].join('\n');
+
+    expect(classifyCode(noisyThumbnailOcr).isCode).toBe(false);
+    expect(classifyCode(noisyThumbnailOcr).language).toBe('unknown');
+    expect(classifyCode(noisyAdOcr).isCode).toBe(false);
+    expect(classifyCode(noisyAdOcr).language).toBe('unknown');
   });
 });

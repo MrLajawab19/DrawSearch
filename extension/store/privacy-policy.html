@@ -88,59 +88,69 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 0.9.0 &middot; Last updated: 2026-12-05</p>
+    <p class="meta">Version 0.9.1 &middot; Last updated: 2026-12-05</p>
 
     <p>
-      DrawSearch is designed to keep everything you view and capture private. Captures, cropped images,
-      and recognized text stay in your browser's memory and are never stored on disk, synced, logged,
+      DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
+      images, and recognized text stay in your browser's memory and are never stored on disk, logged,
       or sent anywhere automatically.
     </p>
 
-    <h2>1. Local Screen Capture &amp; Offline OCR</h2>
+    <h2>1. Local Screen Capture &amp; Lazy Offline OCR</h2>
     <ul>
       <li>
         <strong>No automatic network requests:</strong> When you start a capture or draw around part of a tab,
-        DrawSearch takes a visible-tab screenshot only in temporary browser memory, crops the selected area,
-        and releases the image when you press <code>Esc</code> or close the overlay.
+        DrawSearch takes a visible-tab screenshot only in temporary browser memory, snaps your selection to a
+        rectangle, opens Image mode without running OCR or touching the network, and releases everything from
+        memory when you press <code>Esc</code> or close the overlay.
       </li>
       <li>
-        <strong>On-device text recognition:</strong> Optical Character Recognition (OCR) runs completely locally
-        inside the extension using bundled Tesseract WebAssembly and language files. No image or extracted text
-        leaves your computer during capture, OCR, code cleanup, or error detection.
+        <strong>Lazy on-device text recognition:</strong> Optical Character Recognition (OCR) runs only after
+        you click <strong>Select text</strong>, and executes completely locally inside the extension using bundled
+        Tesseract WebAssembly and language files. Code cleanup, language classification, and error detection also
+        run strictly on-device.
       </li>
       <li>
-        <strong>No storage or tracking:</strong> DrawSearch does not use <code>chrome.storage</code>, cookies,
-        analytics, telemetry, crash reporting, or user accounts.
+        <strong>Preference-only storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to
+        remember your preferred default AI assistant (Claude or ChatGPT) configured on the Settings page. It never
+        stores screenshots, cropped images, recognized text, URLs, cookies, analytics, or telemetry.
       </li>
     </ul>
 
     <h2>2. Data That Leaves Your Device Only When You Click</h2>
     <p>
-      Text or prompt data leaves your device only when you explicitly click one of the outbound action buttons
-      in the result panel:
+      No image or text leaves your device automatically. Data is shared only when you explicitly click a button
+      in Image mode or Text mode:
     </p>
     <ul>
       <li>
-        <strong>Copy / Copy Markdown / Copy image:</strong> Writes the extracted text or cropped image solely to
-        your local system clipboard.
+        <strong>Image mode &mdash; Copy image:</strong> Places the cropped selection PNG strictly on your local clipboard.
       </li>
       <li>
-        <strong>Search Google:</strong> Opens a new browser tab to <code>https://www.google.com/search?q=…</code>
-        containing the extracted text (plus your optional question, if entered).
+        <strong>Image mode &mdash; Ask Claude / Ask ChatGPT / Search Google:</strong> Places the cropped selection
+        PNG on your local clipboard and opens <code>https://claude.ai/new</code>, <code>https://chatgpt.com/</code>,
+        or <code>https://lens.google.com/</code> in a new tab (if you entered an optional question for Claude or
+        ChatGPT, it is added via <code>?q=&hellip;</code>). DrawSearch never uploads the image directly; you choose
+        whether to press <code>Ctrl+V</code> to paste it on that third-party site.
       </li>
       <li>
-        <strong>Ask Claude / Ask ChatGPT / Explain error:</strong> Copies your prompt to the clipboard and opens
-        <code>https://claude.ai/new</code> or <code>https://chatgpt.com/</code> in a new tab (adding a
-        <code>?q=…</code> query parameter when the encoded prompt fits within the URL length limit). Sending
-        the prompt on those third-party websites is governed by their respective privacy policies.
+        <strong>Text mode &mdash; Search Google:</strong> Sends extracted text only when you click in Text mode,
+        opening a new tab to <code>https://www.google.com/search?q=&hellip;</code>.
+      </li>
+      <li>
+        <strong>Text mode &mdash; Ask Claude / Ask ChatGPT / Explain error:</strong> Sends your prompt only in
+        Text mode when you click, copying the prompt to the clipboard and opening <code>https://claude.ai/new</code>
+        or <code>https://chatgpt.com/</code> (adding <code>?q=&hellip;</code> when within the URL length limit).
+        Actions inside those third-party websites are governed by their respective privacy policies.
       </li>
     </ul>
 
     <h2>3. Permissions Explained</h2>
     <ul>
       <li><strong>activeTab &amp; scripting:</strong> Used only after you click the extension icon or press the capture shortcut, to capture the visible tab and display the selection overlay on that tab.</li>
-      <li><strong>offscreen:</strong> Runs the bundled local Tesseract OCR worker in an offscreen document so page scripts cannot interfere and OCR stays responsive.</li>
-      <li><strong>clipboardWrite:</strong> Writes recognized text, AI prompts, or cropped images to your clipboard only when you click a Copy or Ask button.</li>
+      <li><strong>offscreen:</strong> Runs the bundled local Tesseract OCR worker in an offscreen document only when you request text extraction.</li>
+      <li><strong>clipboardWrite:</strong> Writes cropped selection PNGs, recognized text, Markdown code blocks, or prompts to your clipboard only when you click an action button.</li>
+      <li><strong>storage:</strong> Stores only your default AI destination preference (Claude or ChatGPT) via <code>chrome.storage.sync</code> for the Settings page (toolbar icon &rarr; Options).</li>
     </ul>
 
     <h2>4. Remote Code</h2>

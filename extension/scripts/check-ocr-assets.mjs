@@ -12,6 +12,8 @@ const requiredFiles = [
   'notice.html',
   'onboarding.html',
   'onboarding.js',
+  'options.html',
+  'options.js',
   'ocr/worker.min.js',
   'ocr/tesseract-core.wasm.js',
   'ocr/tesseract-core-simd.wasm.js',

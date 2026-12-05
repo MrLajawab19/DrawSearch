@@ -51,6 +51,33 @@ export function computeBoundingBox(points: Point[]): BoundingBox {
 }
 
 /**
+ * Computes the axis-aligned bounding rectangle of a polygon/stroke and clamps
+ * it cleanly inside [0, viewportWidth] x [0, viewportHeight].
+ */
+export function boundingRect(
+  points: Point[],
+  viewportWidth: number,
+  viewportHeight: number,
+): BoundingBox {
+  if (points.length === 0 || viewportWidth <= 0 || viewportHeight <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+
+  const raw = computeBoundingBox(points);
+  const left = Math.max(0, Math.min(viewportWidth, raw.x));
+  const top = Math.max(0, Math.min(viewportHeight, raw.y));
+  const right = Math.max(left, Math.min(viewportWidth, raw.x + raw.width));
+  const bottom = Math.max(top, Math.min(viewportHeight, raw.y + raw.height));
+
+  return {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
+
+/**
  * FR-SEL-10: Expands a bounding box by a given margin, clamped to image dimensions.
  */
 export function expandBoundingBox(
