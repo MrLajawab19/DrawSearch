@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   ATTACH_DETECT_TIMEOUT_MS,
   ATTACH_TARGETS,
+  ATTACH_WAIT_TIMEOUT_MS,
+  buildAttachFailureReason,
   buildAttachmentCheckSelectors,
   decodeDataUrlToBytes,
+  FOCUSED_PASTE_DETECT_TIMEOUT_MS,
+  formatAttachFailureToast,
+  formatAttachSuccessToast,
   formatAttachTimingSummary,
   GENERIC_ATTACHMENT_SELECTORS,
   getAttachTarget,
@@ -11,6 +16,7 @@ import {
   getPermissionsToRemoveOnDisable,
   getRequestPermissionsPayload,
   hasNewAttachmentCount,
+  MAX_FOCUSED_PASTE_RETRIES,
   planImageDestinationAction,
 } from './attachTargets';
 
@@ -158,5 +164,46 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     expect(line).toContain('composerFound=640ms');
     expect(line).toContain('methods=[execCommand-paste:642->790ms(ok)]');
     expect(line).toContain('attachedAt=790ms');
+  });
+
+  it('caps composer wait at 4000ms, focused-paste detection at 900ms, and builds exact page toasts', () => {
+    expect(ATTACH_WAIT_TIMEOUT_MS).toBe(4000);
+    expect(FOCUSED_PASTE_DETECT_TIMEOUT_MS).toBe(900);
+    expect(MAX_FOCUSED_PASTE_RETRIES).toBe(3);
+
+    expect(
+      formatAttachSuccessToast({
+        method: 'focused-paste',
+        totalMs: 620.4,
+        pageReadyMs: 410.2,
+      }),
+    ).toBe(
+      'DrawSearch: attached via focused-paste in 620 ms (page ready at 410 ms)',
+    );
+
+    expect(
+      formatAttachFailureToast({
+        reason: 'no attachment confirmed',
+        composerMs: 1200,
+        attempts: 4,
+        hasFocus: true,
+      }),
+    ).toBe(
+      'Auto-attach failed: no attachment confirmed. Image copied. Press Ctrl+V. [composer 1200 ms, attempts 4, hasFocus true]',
+    );
+
+    expect(buildAttachFailureReason('missed', false)).toContain(
+      'hasFocus=false',
+    );
+    expect(
+      formatAttachFailureToast({
+        reason: 'no composer found',
+        composerMs: null,
+        attempts: 1,
+        hasFocus: false,
+      }),
+    ).toBe(
+      'Auto-attach failed: document did not have focus (hasFocus=false); no composer found. Image copied. Press Ctrl+V. [composer none, attempts 1, hasFocus false]',
+    );
   });
 });

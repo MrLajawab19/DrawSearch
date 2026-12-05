@@ -262,6 +262,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
  */
 function monitorAndAutoAttachTab(
   tabId: number,
+  windowId: number | undefined,
   destination: ActionDestinationId,
   dataUrl: string,
   target: AttachTargetConfig,
@@ -277,6 +278,7 @@ function monitorAndAutoAttachTab(
     TAB_ATTACH_WINDOW_MS,
   );
   const sentDataUrlForDocs = new Set<string>();
+  let currentWindowId = windowId;
   let cleanedUp = false;
   let sawFirstUpdate = false;
   let lastSeenUrl: string | undefined;
@@ -352,6 +354,14 @@ function monitorAndAutoAttachTab(
     let ok = false;
     let finalResult: AttachImageResult | undefined;
     try {
+      // Ensure tab and browser window are focused before injecting so execCommand('paste') works reliably
+      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+      if (typeof currentWindowId === 'number') {
+        await chrome.windows
+          .update(currentWindowId, { focused: true })
+          .catch(() => {});
+      }
+
       const results = await chrome.scripting.executeScript({
         target: { tabId },
         injectImmediately: true,
@@ -459,6 +469,9 @@ function monitorAndAutoAttachTab(
   ) => {
     if (updatedTabId !== tabId) {
       return;
+    }
+    if (typeof tab?.windowId === 'number') {
+      currentWindowId = tab.windowId;
     }
     const nowElapsed = elapsed();
     const committedUrl = changeInfo.url ?? tab?.url;
@@ -725,6 +738,7 @@ chrome.runtime.onMessage.addListener(
           sendResponse({ ok: true, autoAttachAttempted: true });
           monitorAndAutoAttachTab(
             tabId,
+            createdTab.windowId,
             message.destination,
             message.dataUrl,
             target,

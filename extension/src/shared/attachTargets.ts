@@ -26,8 +26,11 @@ export interface AttachTargetConfig {
   detectTimeoutMs: number;
 }
 
-export const ATTACH_WAIT_TIMEOUT_MS = 15000;
+export const ATTACH_WAIT_TIMEOUT_MS = 4000;
 export const ATTACH_DETECT_TIMEOUT_MS = 1200;
+export const FOCUSED_PASTE_DETECT_TIMEOUT_MS = 900;
+export const FOCUSED_PASTE_POLL_MS = 250;
+export const MAX_FOCUSED_PASTE_RETRIES = 3;
 export const TAB_ATTACH_WINDOW_MS = 20000;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
 
@@ -280,4 +283,46 @@ export function formatAttachTimingSummary(summary: AttachStageTimings): string {
   }
 
   return `[DrawSearch][attach][t] SUMMARY ${parts.join(' ')}`;
+}
+
+export interface AttachSuccessToastParams {
+  method: string;
+  totalMs: number;
+  pageReadyMs: number;
+}
+
+export function formatAttachSuccessToast(
+  params: AttachSuccessToastParams,
+): string {
+  return `DrawSearch: attached via ${params.method} in ${Math.round(params.totalMs)} ms (page ready at ${Math.round(params.pageReadyMs)} ms)`;
+}
+
+export interface AttachFailureToastParams {
+  reason: string;
+  composerMs: number | null;
+  attempts: number;
+  hasFocus: boolean;
+}
+
+export function buildAttachFailureReason(
+  baseReason: string,
+  hasFocus: boolean,
+): string {
+  if (!hasFocus) {
+    return baseReason
+      ? `document did not have focus (hasFocus=false); ${baseReason}`
+      : 'document did not have focus (hasFocus=false)';
+  }
+  return baseReason;
+}
+
+export function formatAttachFailureToast(
+  params: AttachFailureToastParams,
+): string {
+  const fullReason = buildAttachFailureReason(params.reason, params.hasFocus);
+  const composerText =
+    typeof params.composerMs === 'number'
+      ? `${Math.round(params.composerMs)} ms`
+      : 'none';
+  return `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${params.attempts}, hasFocus ${params.hasFocus}]`;
 }

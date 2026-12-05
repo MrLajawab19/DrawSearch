@@ -175,3 +175,48 @@ export function handleAttemptSettled(
 
   return { action: 'wait-for-next-update' };
 }
+
+export interface FocusedPasteRetryInput {
+  attemptNumber: number;
+  maxRetries: number;
+  countIncreased: boolean;
+  isElementStillFocusedAndEditable: boolean;
+  alreadyAttached: boolean;
+}
+
+export type FocusedPasteRetryDecision =
+  | { action: 'attached' }
+  | { action: 'retry'; nextAttempt: number }
+  | { action: 'fallback'; reason: string };
+
+/**
+ * Pure retry planner for the focused-element paste method:
+ * re-checks attachment counts first, retries up to maxRetries (3) while the
+ * element stays focused & editable, and falls back to selector-based methods otherwise.
+ */
+export function decideFocusedPasteNextStep(
+  input: FocusedPasteRetryInput,
+): FocusedPasteRetryDecision {
+  if (input.alreadyAttached || input.countIncreased) {
+    return { action: 'attached' };
+  }
+
+  // attemptNumber 1 = initial try; retries remaining if attemptNumber <= maxRetries
+  if (input.attemptNumber <= input.maxRetries) {
+    if (!input.isElementStillFocusedAndEditable) {
+      return {
+        action: 'fallback',
+        reason: 'active element lost focus before retry',
+      };
+    }
+    return {
+      action: 'retry',
+      nextAttempt: input.attemptNumber + 1,
+    };
+  }
+
+  return {
+    action: 'fallback',
+    reason: `no attachment after ${input.attemptNumber} focused-paste tries`,
+  };
+}

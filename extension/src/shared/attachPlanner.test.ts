@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createTabAttachState,
+  decideFocusedPasteNextStep,
   doesUrlMatchOriginPattern,
   handleAttemptSettled,
   isWithinAttachWindow,
@@ -131,6 +132,63 @@ describe('attachPlanner: early injection timing, retries & per-tab guard', () =>
     expect(handleAttemptSettled(closedState, false, 1500)).toEqual({
       action: 'give-up',
       reason: 'tab-closed',
+    });
+  });
+
+  it('plans focused-element paste retries up to 3 times while focused and stops immediately on count increase or lost focus', () => {
+    expect(
+      decideFocusedPasteNextStep({
+        attemptNumber: 1,
+        maxRetries: 3,
+        countIncreased: true,
+        isElementStillFocusedAndEditable: true,
+        alreadyAttached: false,
+      }),
+    ).toEqual({ action: 'attached' });
+
+    expect(
+      decideFocusedPasteNextStep({
+        attemptNumber: 1,
+        maxRetries: 3,
+        countIncreased: false,
+        isElementStillFocusedAndEditable: true,
+        alreadyAttached: false,
+      }),
+    ).toEqual({ action: 'retry', nextAttempt: 2 });
+
+    expect(
+      decideFocusedPasteNextStep({
+        attemptNumber: 3,
+        maxRetries: 3,
+        countIncreased: false,
+        isElementStillFocusedAndEditable: true,
+        alreadyAttached: false,
+      }),
+    ).toEqual({ action: 'retry', nextAttempt: 4 });
+
+    // After initial + 3 retries (attempt 4), fall back to other methods
+    expect(
+      decideFocusedPasteNextStep({
+        attemptNumber: 4,
+        maxRetries: 3,
+        countIncreased: false,
+        isElementStillFocusedAndEditable: true,
+        alreadyAttached: false,
+      }).action,
+    ).toBe('fallback');
+
+    // Stops focused retries immediately if element loses focus
+    expect(
+      decideFocusedPasteNextStep({
+        attemptNumber: 1,
+        maxRetries: 3,
+        countIncreased: false,
+        isElementStillFocusedAndEditable: false,
+        alreadyAttached: false,
+      }),
+    ).toEqual({
+      action: 'fallback',
+      reason: 'active element lost focus before retry',
     });
   });
 });
