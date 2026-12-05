@@ -23,6 +23,7 @@ import {
   buildAiImageDestinationLink,
   DEFAULT_ACTION_TITLE,
   LENS_UPLOAD_PENDING_TTL_MS,
+  LensTabRevealController,
   PendingImageStore,
 } from '../shared/destinations';
 import {
@@ -30,6 +31,7 @@ import {
   type ExtensionMessage,
   type ImageDestinationResponse,
   type LensUploadReadyResponse,
+  type LensUploadSubmittingResponse,
   type OcrMessageResponse,
   type OpenCaptureResponse,
   type OpenTabResponse,
@@ -160,6 +162,35 @@ function takePendingLensUpload(tabId: number): string | null {
     pendingLensUploadTimers.delete(tabId);
   }
   return pendingLensUploads.take(tabId);
+}
+
+const pendingLensReveals = new Map<number, LensTabRevealController>();
+
+function revealLensTab(tabId: number, windowId: number | undefined): void {
+  pendingLensReveals.delete(tabId);
+  void chrome.tabs.update(tabId, { active: true }).catch(() => {
+    // Tab may have been closed
+  });
+  if (typeof windowId === 'number') {
+    void chrome.windows.update(windowId, { focused: true }).catch(() => {
+      // Window may have been closed
+    });
+  }
+}
+
+function registerLensRevealController(
+  tabId: number,
+  windowId: number | undefined,
+): void {
+  pendingLensReveals.get(tabId)?.markClosed();
+  const controller = new LensTabRevealController({
+    tabId,
+    windowId,
+    onReveal: (revealedTabId, revealedWindowId) => {
+      revealLensTab(revealedTabId, revealedWindowId);
+    },
+  });
+  pendingLensReveals.set(tabId, controller);
 }
 
 function formatCaptureFailureReason(err: unknown, url?: string): string {
@@ -305,6 +336,8 @@ const tabAttachStates = new Map<number, TabAttachState>();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearPendingLensUpload(tabId);
+  pendingLensReveals.get(tabId)?.markClosed();
+  pendingLensReveals.delete(tabId);
   const existing = tabAttachStates.get(tabId);
   if (existing) {
     existing.closed = true;
@@ -708,7 +741,8 @@ chrome.runtime.onMessage.addListener(
         | OcrMessageResponse
         | OpenTabResponse
         | ImageDestinationResponse
-        | LensUploadReadyResponse,
+        | LensUploadReadyResponse
+        | LensUploadSubmittingResponse,
     ) => void,
   ) => {
     if (!('target' in message) || message.target !== 'background') {
@@ -721,6 +755,7 @@ chrome.runtime.onMessage.addListener(
         sendResponse({ ok: false, error: 'Missing tab ID for upload.' });
         return false;
       }
+      pendingLensReveals.get(senderTabId)?.markReady();
       const dataUrl = takePendingLensUpload(senderTabId);
       if (!dataUrl) {
         sendResponse({
@@ -730,6 +765,15 @@ chrome.runtime.onMessage.addListener(
         return false;
       }
       sendResponse({ ok: true, dataUrl });
+      return false;
+    }
+
+    if (message.type === 'DRAWSEARCH_LENS_UPLOAD_SUBMITTING') {
+      const senderTabId = sender.tab?.id;
+      if (typeof senderTabId === 'number') {
+        pendingLensReveals.get(senderTabId)?.markSubmitting();
+      }
+      sendResponse({ ok: true });
       return false;
     }
 
@@ -863,10 +907,23 @@ chrome.runtime.onMessage.addListener(
             },
           );
 
-          const createdTab = await chrome.tabs.create({
+          const createProps: chrome.tabs.CreateProperties = {
             url: targetUrl,
-            active: true,
-          });
+            active: !plan.openExtensionUploadPage,
+          };
+          if (plan.openExtensionUploadPage) {
+            if (typeof sender.tab?.id === 'number') {
+              createProps.openerTabId = sender.tab.id;
+            }
+            if (typeof sender.tab?.index === 'number') {
+              createProps.index = sender.tab.index + 1;
+            }
+            if (typeof sender.tab?.windowId === 'number') {
+              createProps.windowId = sender.tab.windowId;
+            }
+          }
+
+          const createdTab = await chrome.tabs.create(createProps);
           const tabId = createdTab?.id;
           const tabCreatedMs = elapsed();
 
@@ -876,12 +933,17 @@ chrome.runtime.onMessage.addListener(
               tabId: tabId ?? null,
               destination: message.destination,
               targetUrl,
+              active: createProps.active,
             },
           );
 
           if (plan.openExtensionUploadPage) {
             if (typeof tabId === 'number') {
               storePendingLensUpload(tabId, message.dataUrl);
+              registerLensRevealController(
+                tabId,
+                createdTab.windowId ?? sender.tab?.windowId,
+              );
             }
             sendResponse({
               ok: true,

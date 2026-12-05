@@ -1,11 +1,18 @@
 import { decodeDataUrlToBytes } from '../shared/attachTargets';
-import { DESTINATION_URLS, LENS_UPLOAD_URL } from '../shared/destinations';
-import type { ExtensionMessage, LensUploadReadyResponse } from '../shared/messages';
+import {
+  DESTINATION_URLS,
+  LENS_REVEAL_NO_SIGNAL_FALLBACK_MS,
+  LENS_UPLOAD_URL,
+} from '../shared/destinations';
+import type {
+  ExtensionMessage,
+  LensUploadReadyResponse,
+  LensUploadSubmittingResponse,
+} from '../shared/messages';
 
-const UPLOAD_READY_TIMEOUT_MS = 3000;
 const RETRY_DELAY_MS = 60;
 
-const statusTextEl = document.getElementById('status-text');
+const statusRowEl = document.getElementById('status-row');
 const errorBoxEl = document.getElementById('error-box');
 const openLensBtn = document.getElementById(
   'open-lens-btn',
@@ -24,8 +31,8 @@ function showFailureUi(): void {
     return;
   }
   settled = true;
-  if (statusTextEl) {
-    statusTextEl.hidden = true;
+  if (statusRowEl) {
+    statusRowEl.hidden = true;
   }
   if (errorBoxEl) {
     errorBoxEl.hidden = false;
@@ -38,7 +45,7 @@ openLensBtn?.addEventListener('click', () => {
 
 const timeoutId = window.setTimeout(() => {
   showFailureUi();
-}, UPLOAD_READY_TIMEOUT_MS);
+}, LENS_REVEAL_NO_SIGNAL_FALLBACK_MS);
 
 async function requestPendingImage(): Promise<LensUploadReadyResponse> {
   return chrome.runtime.sendMessage<ExtensionMessage, LensUploadReadyResponse>({
@@ -62,13 +69,7 @@ async function startUpload(): Promise<void> {
       return;
     }
 
-    if (!response?.ok || !response.dataUrl) {
-      window.clearTimeout(timeoutId);
-      showFailureUi();
-      return;
-    }
-
-    if (!uploadForm || !encodedImageInput) {
+    if (!response?.ok || !response.dataUrl || !uploadForm || !encodedImageInput) {
       window.clearTimeout(timeoutId);
       showFailureUi();
       return;
@@ -90,6 +91,16 @@ async function startUpload(): Promise<void> {
 
     settled = true;
     window.clearTimeout(timeoutId);
+
+    void chrome.runtime
+      .sendMessage<ExtensionMessage, LensUploadSubmittingResponse>({
+        target: 'background',
+        type: 'DRAWSEARCH_LENS_UPLOAD_SUBMITTING',
+      })
+      .catch(() => {
+        // Ignore messaging errors; background safety-net timers will still reveal the tab
+      });
+
     uploadForm.submit();
   } catch {
     window.clearTimeout(timeoutId);

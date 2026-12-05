@@ -22,10 +22,13 @@ export const DEFAULT_AI_DESTINATION: AiDestinationId = 'claude';
 export const MAX_PREFILL_ENCODED_LENGTH = 1800;
 export const IMAGE_COPIED_PASTE_MESSAGE = 'Image copied. Press Ctrl+V in the chat box.';
 export const IMAGE_MODE_CLOSE_DELAY_MS = 2000;
-export const GOOGLE_IMAGE_PASTE_MESSAGE =
-  'Searching Google with your image. If Google shows an upload box instead, press Ctrl+V.';
-export const GOOGLE_IMAGE_CLOSE_DELAY_MS = 3000;
+export const GOOGLE_IMAGE_PASTE_MESSAGE = 'Searching Google...';
+export const GOOGLE_IMAGE_CLOSE_DELAY_MS = 1500;
 export const LENS_UPLOAD_PENDING_TTL_MS = 10000;
+// Tunable delay before revealing the background lens-upload tab after form submission starts.
+export const LENS_REVEAL_DELAY_MS = 900;
+export const LENS_REVEAL_NO_SIGNAL_FALLBACK_MS = 3000;
+export const LENS_REVEAL_MAX_CAP_MS = 6000;
 export const DEFAULT_ACTION_TITLE = 'DrawSearch Capture (Alt+Shift+S)';
 // Unofficial Google Lens image upload form endpoints (not a public/documented API).
 // LENS_UPLOAD_URL is active for POSTing multipart/form-data (`encoded_image`); LENS_UPLOAD_URL_ALT is retained as a fallback reference.
@@ -232,5 +235,138 @@ export class PendingImageStore {
 
   get size(): number {
     return this.entries.size;
+  }
+}
+
+export type LensRevealReason =
+  | 'submitting-delay'
+  | 'no-signal-fallback'
+  | 'max-cap';
+
+export interface LensRevealOptions {
+  tabId: number;
+  windowId?: number;
+  revealDelayMs?: number;
+  noSignalFallbackMs?: number;
+  maxCapMs?: number;
+  onReveal: (
+    tabId: number,
+    windowId: number | undefined,
+    reason: LensRevealReason,
+  ) => void;
+}
+
+/**
+ * Plans and enforces a single reveal per background lens-upload tab:
+ * - Reveals LENS_REVEAL_DELAY_MS (900ms default) after SUBMITTING arrives.
+ * - Falls back at 3s if READY/SUBMITTING never arrives.
+ * - Enforces a 6s absolute cap.
+ * - Clears all timers when revealed or when the tab closes.
+ */
+export class LensTabRevealController {
+  readonly tabId: number;
+  readonly windowId: number | undefined;
+  private readonly revealDelayMs: number;
+  private readonly noSignalFallbackMs: number;
+  private readonly maxCapMs: number;
+  private readonly onReveal: LensRevealOptions['onReveal'];
+
+  private readyReceived = false;
+  private submittingReceived = false;
+  private revealed = false;
+  private closed = false;
+
+  private noSignalTimerId: ReturnType<typeof setTimeout> | null = null;
+  private submittingTimerId: ReturnType<typeof setTimeout> | null = null;
+  private maxCapTimerId: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(options: LensRevealOptions) {
+    this.tabId = options.tabId;
+    this.windowId = options.windowId;
+    this.revealDelayMs = options.revealDelayMs ?? LENS_REVEAL_DELAY_MS;
+    this.noSignalFallbackMs =
+      options.noSignalFallbackMs ?? LENS_REVEAL_NO_SIGNAL_FALLBACK_MS;
+    this.maxCapMs = options.maxCapMs ?? LENS_REVEAL_MAX_CAP_MS;
+    this.onReveal = options.onReveal;
+
+    this.noSignalTimerId = setTimeout(() => {
+      this.noSignalTimerId = null;
+      this.triggerReveal('no-signal-fallback');
+    }, this.noSignalFallbackMs);
+
+    this.maxCapTimerId = setTimeout(() => {
+      this.maxCapTimerId = null;
+      this.triggerReveal('max-cap');
+    }, this.maxCapMs);
+  }
+
+  markReady(): void {
+    if (this.closed || this.revealed) {
+      return;
+    }
+    this.readyReceived = true;
+  }
+
+  markSubmitting(): { scheduled: boolean; delayMs: number } {
+    if (this.closed || this.revealed || this.submittingReceived) {
+      return { scheduled: false, delayMs: 0 };
+    }
+    this.submittingReceived = true;
+
+    if (this.noSignalTimerId !== null) {
+      clearTimeout(this.noSignalTimerId);
+      this.noSignalTimerId = null;
+    }
+
+    this.submittingTimerId = setTimeout(() => {
+      this.submittingTimerId = null;
+      this.triggerReveal('submitting-delay');
+    }, this.revealDelayMs);
+
+    return { scheduled: true, delayMs: this.revealDelayMs };
+  }
+
+  markClosed(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.clearAllTimers();
+  }
+
+  hasRevealed(): boolean {
+    return this.revealed;
+  }
+
+  hasReady(): boolean {
+    return this.readyReceived;
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  private clearAllTimers(): void {
+    if (this.noSignalTimerId !== null) {
+      clearTimeout(this.noSignalTimerId);
+      this.noSignalTimerId = null;
+    }
+    if (this.submittingTimerId !== null) {
+      clearTimeout(this.submittingTimerId);
+      this.submittingTimerId = null;
+    }
+    if (this.maxCapTimerId !== null) {
+      clearTimeout(this.maxCapTimerId);
+      this.maxCapTimerId = null;
+    }
+  }
+
+  private triggerReveal(reason: LensRevealReason): void {
+    if (this.closed || this.revealed) {
+      return;
+    }
+    this.revealed = true;
+    this.clearAllTimers();
+    this.onReveal(this.tabId, this.windowId, reason);
   }
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAiDestinationLink,
   buildAiImageDestinationLink,
@@ -8,9 +8,13 @@ import {
   DESTINATION_URLS,
   GOOGLE_IMAGE_CLOSE_DELAY_MS,
   GOOGLE_IMAGE_PASTE_MESSAGE,
+  LENS_REVEAL_DELAY_MS,
+  LENS_REVEAL_MAX_CAP_MS,
+  LENS_REVEAL_NO_SIGNAL_FALLBACK_MS,
   LENS_UPLOAD_PENDING_TTL_MS,
   LENS_UPLOAD_URL,
   LENS_UPLOAD_URL_ALT,
+  LensTabRevealController,
   MAX_PREFILL_ENCODED_LENGTH,
   PendingImageStore,
   READ_WITH_AI_PROMPT,
@@ -120,14 +124,15 @@ describe('Destinations: buildAiDestinationLink (FR-AI-1..3)', () => {
 });
 
 describe('Destinations: Google Lens upload constants & pending image store', () => {
-  it('defines unofficial Google Lens upload endpoints and 3s upload notice constants', () => {
+  it('defines unofficial Google Lens upload endpoints, 1500ms panel notice, and reveal timing constants', () => {
     expect(LENS_UPLOAD_URL).toBe('https://lens.google.com/v3/upload');
     expect(LENS_UPLOAD_URL_ALT).toBe('https://lens.google.com/upload');
     expect(LENS_UPLOAD_PENDING_TTL_MS).toBe(10000);
-    expect(GOOGLE_IMAGE_PASTE_MESSAGE).toBe(
-      'Searching Google with your image. If Google shows an upload box instead, press Ctrl+V.',
-    );
-    expect(GOOGLE_IMAGE_CLOSE_DELAY_MS).toBe(3000);
+    expect(LENS_REVEAL_DELAY_MS).toBe(900);
+    expect(LENS_REVEAL_NO_SIGNAL_FALLBACK_MS).toBe(3000);
+    expect(LENS_REVEAL_MAX_CAP_MS).toBe(6000);
+    expect(GOOGLE_IMAGE_PASTE_MESSAGE).toBe('Searching Google...');
+    expect(GOOGLE_IMAGE_CLOSE_DELAY_MS).toBe(1500);
   });
 
   it('reads pending image once per tab ID and removes it immediately (take-once)', () => {
@@ -161,5 +166,102 @@ describe('Destinations: Google Lens upload constants & pending image store', () 
     store.put(58, 'data:image/png;base64,DEL', 13000);
     store.delete(58);
     expect(store.take(58, 13010)).toBeNull();
+  });
+});
+
+describe('Destinations: LensTabRevealController', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('uses LENS_REVEAL_DELAY_MS after SUBMITTING and reveals at most once', () => {
+    vi.useFakeTimers();
+    const onReveal = vi.fn();
+    const controller = new LensTabRevealController({
+      tabId: 12,
+      windowId: 5,
+      onReveal,
+    });
+
+    vi.advanceTimersByTime(50);
+    controller.markReady();
+    expect(controller.hasReady()).toBe(true);
+    const result = controller.markSubmitting();
+    expect(result).toEqual({ scheduled: true, delayMs: LENS_REVEAL_DELAY_MS });
+
+    // Not revealed just before LENS_REVEAL_DELAY_MS
+    vi.advanceTimersByTime(LENS_REVEAL_DELAY_MS - 1);
+    expect(onReveal).not.toHaveBeenCalled();
+
+    // Revealed right when LENS_REVEAL_DELAY_MS completes
+    vi.advanceTimersByTime(1);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+    expect(onReveal).toHaveBeenCalledWith(12, 5, 'submitting-delay');
+    expect(controller.hasRevealed()).toBe(true);
+
+    // Duplicate SUBMITTING and later 3s/6s boundaries never reveal again
+    expect(controller.markSubmitting()).toEqual({ scheduled: false, delayMs: 0 });
+    vi.advanceTimersByTime(10000);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals at 3 seconds if READY or SUBMITTING never arrives', () => {
+    vi.useFakeTimers();
+    const onReveal = vi.fn();
+    const controller = new LensTabRevealController({
+      tabId: 21,
+      windowId: 8,
+      onReveal,
+    });
+
+    // Even if READY fired without SUBMITTING, 3s safety net still reveals
+    controller.markReady();
+    vi.advanceTimersByTime(2999);
+    expect(onReveal).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+    expect(onReveal).toHaveBeenCalledWith(21, 8, 'no-signal-fallback');
+  });
+
+  it('enforces the 6-second absolute cap even with a longer submitting delay', () => {
+    vi.useFakeTimers();
+    const onReveal = vi.fn();
+    const controller = new LensTabRevealController({
+      tabId: 33,
+      windowId: 9,
+      revealDelayMs: 5000,
+      onReveal,
+    });
+
+    vi.advanceTimersByTime(2000);
+    controller.markSubmitting();
+
+    // 2000 + 5000 = 7000ms > 6000ms cap -> reveals at 6000ms
+    vi.advanceTimersByTime(3999);
+    expect(onReveal).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onReveal).toHaveBeenCalledTimes(1);
+    expect(onReveal).toHaveBeenCalledWith(33, 9, 'max-cap');
+  });
+
+  it('clears all pending timers when the tab closes and never reveals afterwards', () => {
+    vi.useFakeTimers();
+    const onReveal = vi.fn();
+    const controller = new LensTabRevealController({
+      tabId: 44,
+      windowId: 10,
+      onReveal,
+    });
+
+    controller.markReady();
+    controller.markSubmitting();
+    vi.advanceTimersByTime(200);
+    controller.markClosed();
+
+    expect(controller.isClosed()).toBe(true);
+    vi.advanceTimersByTime(10000);
+    expect(onReveal).not.toHaveBeenCalled();
   });
 });

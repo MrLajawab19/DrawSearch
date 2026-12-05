@@ -41,7 +41,13 @@ export type ExtensionMessage =
   | {
       target: 'background';
       type: 'DRAWSEARCH_LENS_UPLOAD_READY';
+    }
+  | {
+      target: 'background';
+      type: 'DRAWSEARCH_LENS_UPLOAD_SUBMITTING';
     };
+
+export type LensUploadSubmittingResponse = { ok: boolean };
 
 export type LensUploadReadyResponse =
   | {
