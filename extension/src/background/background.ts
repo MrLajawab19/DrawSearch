@@ -21,20 +21,15 @@ import {
 } from '../shared/attachTargets';
 import {
   buildAiImageDestinationLink,
-  clearPasteBadgeOnTabClose,
-  createTabPasteBadgeState,
   DEFAULT_ACTION_TITLE,
-  DESTINATION_URLS,
-  GOOGLE_PASTE_BADGE_COLOR,
-  GOOGLE_PASTE_BADGE_TEXT,
-  GOOGLE_PASTE_BADGE_TIMEOUT_MS,
-  GOOGLE_PASTE_BADGE_TITLE,
-  shouldClearPasteBadgeOnTabUpdate,
+  LENS_UPLOAD_PENDING_TTL_MS,
+  PendingImageStore,
 } from '../shared/destinations';
 import {
   getUnsupportedCaptureReason,
   type ExtensionMessage,
   type ImageDestinationResponse,
+  type LensUploadReadyResponse,
   type OcrMessageResponse,
   type OpenCaptureResponse,
   type OpenTabResponse,
@@ -135,81 +130,36 @@ async function clearTabBadge(tabId: number): Promise<void> {
   }
 }
 
-/**
- * Sets a tab-specific "PASTE" badge and tooltip on a newly opened Google tab,
- * clearing them after 20 seconds, when the tab starts a navigation, or on close.
- */
-async function showGooglePasteBadge(tabId: number): Promise<void> {
-  const state = createTabPasteBadgeState(
-    tabId,
-    Date.now(),
-    GOOGLE_PASTE_BADGE_TIMEOUT_MS,
-  );
-  let cleanedUp = false;
+// Memory-only store for cropped PNGs awaiting pickup by lens-upload.html (take-once, 10s TTL).
+const pendingLensUploads = new PendingImageStore(LENS_UPLOAD_PENDING_TTL_MS);
+const pendingLensUploadTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  const cleanupListeners = () => {
-    if (cleanedUp) {
-      return;
-    }
-    cleanedUp = true;
-    clearTimeout(timeoutId);
-    chrome.tabs.onUpdated.removeListener(onUpdated);
-    chrome.tabs.onRemoved.removeListener(onRemoved);
-  };
-
-  const clearAndCleanup = () => {
-    cleanupListeners();
-    void clearTabBadge(tabId);
-  };
-
-  const onUpdated = (
-    updatedTabId: number,
-    changeInfo: { status?: string },
-  ) => {
-    const decision = shouldClearPasteBadgeOnTabUpdate(
-      state,
-      updatedTabId,
-      changeInfo.status,
-      Date.now(),
-    );
-    if (decision.clear) {
-      clearAndCleanup();
-    }
-  };
-
-  const onRemoved = (closedTabId: number) => {
-    const decision = clearPasteBadgeOnTabClose(state, closedTabId);
-    if (decision.clear) {
-      cleanupListeners();
-    }
-  };
-
-  const timeoutId = setTimeout(() => {
-    if (state.active) {
-      state.active = false;
-      clearAndCleanup();
-    }
-  }, GOOGLE_PASTE_BADGE_TIMEOUT_MS);
-
-  chrome.tabs.onUpdated.addListener(onUpdated);
-  chrome.tabs.onRemoved.addListener(onRemoved);
-
-  try {
-    await chrome.action.setBadgeText({
-      tabId,
-      text: GOOGLE_PASTE_BADGE_TEXT,
-    });
-    await chrome.action.setBadgeBackgroundColor({
-      tabId,
-      color: GOOGLE_PASTE_BADGE_COLOR,
-    });
-    await chrome.action.setTitle({
-      tabId,
-      title: GOOGLE_PASTE_BADGE_TITLE,
-    });
-  } catch {
-    cleanupListeners();
+function clearPendingLensUpload(tabId: number): void {
+  const timerId = pendingLensUploadTimers.get(tabId);
+  if (timerId !== undefined) {
+    clearTimeout(timerId);
+    pendingLensUploadTimers.delete(tabId);
   }
+  pendingLensUploads.delete(tabId);
+}
+
+function storePendingLensUpload(tabId: number, dataUrl: string): void {
+  clearPendingLensUpload(tabId);
+  pendingLensUploads.put(tabId, dataUrl);
+  const timerId = setTimeout(() => {
+    pendingLensUploadTimers.delete(tabId);
+    pendingLensUploads.delete(tabId);
+  }, LENS_UPLOAD_PENDING_TTL_MS);
+  pendingLensUploadTimers.set(tabId, timerId);
+}
+
+function takePendingLensUpload(tabId: number): string | null {
+  const timerId = pendingLensUploadTimers.get(tabId);
+  if (timerId !== undefined) {
+    clearTimeout(timerId);
+    pendingLensUploadTimers.delete(tabId);
+  }
+  return pendingLensUploads.take(tabId);
 }
 
 function formatCaptureFailureReason(err: unknown, url?: string): string {
@@ -354,6 +304,7 @@ chrome.windows.onRemoved.addListener((windowId) => {
 const tabAttachStates = new Map<number, TabAttachState>();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  clearPendingLensUpload(tabId);
   const existing = tabAttachStates.get(tabId);
   if (existing) {
     existing.closed = true;
@@ -751,12 +702,34 @@ function monitorAndAutoAttachTab(
 chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
-    _sender,
+    sender,
     sendResponse: (
-      response: OcrMessageResponse | OpenTabResponse | ImageDestinationResponse,
+      response:
+        | OcrMessageResponse
+        | OpenTabResponse
+        | ImageDestinationResponse
+        | LensUploadReadyResponse,
     ) => void,
   ) => {
     if (!('target' in message) || message.target !== 'background') {
+      return false;
+    }
+
+    if (message.type === 'DRAWSEARCH_LENS_UPLOAD_READY') {
+      const senderTabId = sender.tab?.id;
+      if (typeof senderTabId !== 'number') {
+        sendResponse({ ok: false, error: 'Missing tab ID for upload.' });
+        return false;
+      }
+      const dataUrl = takePendingLensUpload(senderTabId);
+      if (!dataUrl) {
+        sendResponse({
+          ok: false,
+          error: 'No pending image available or upload expired.',
+        });
+        return false;
+      }
+      sendResponse({ ok: true, dataUrl });
       return false;
     }
 
@@ -839,20 +812,6 @@ chrome.runtime.onMessage.addListener(
             ? message.destination
             : null;
           const target = autoAttachDest ? getAttachTarget(autoAttachDest) : null;
-          const targetUrl =
-            message.destination === 'google'
-              ? DESTINATION_URLS.googleLensUrl
-              : buildAiImageDestinationLink(
-                  message.destination,
-                  message.question,
-                ).url;
-
-          const parsed = new URL(targetUrl);
-          if (parsed.protocol !== 'https:') {
-            throw new Error(
-              `Refusing non-HTTPS destination URL: ${parsed.protocol}`,
-            );
-          }
 
           let hasOriginPermission = false;
           let hasClipboardReadPermission = false;
@@ -876,6 +835,22 @@ chrome.runtime.onMessage.addListener(
             hasClipboardReadPermission,
           );
 
+          const targetUrl = plan.openExtensionUploadPage
+            ? chrome.runtime.getURL('lens-upload.html')
+            : buildAiImageDestinationLink(
+                autoAttachDest!,
+                message.question,
+              ).url;
+
+          if (!plan.openExtensionUploadPage) {
+            const parsed = new URL(targetUrl);
+            if (parsed.protocol !== 'https:') {
+              throw new Error(
+                `Refusing non-HTTPS destination URL: ${parsed.protocol}`,
+              );
+            }
+          }
+
           console.log(
             `[DrawSearch][attach][t] permission check +${elapsed()}ms`,
             {
@@ -884,7 +859,7 @@ chrome.runtime.onMessage.addListener(
               hasOriginPermission,
               hasClipboardReadPermission,
               runAutoAttach: plan.runAutoAttach,
-              usePasteBadgeHint: plan.usePasteBadgeHint,
+              openExtensionUploadPage: plan.openExtensionUploadPage,
             },
           );
 
@@ -904,14 +879,14 @@ chrome.runtime.onMessage.addListener(
             },
           );
 
-          if (plan.usePasteBadgeHint) {
+          if (plan.openExtensionUploadPage) {
             if (typeof tabId === 'number') {
-              void showGooglePasteBadge(tabId);
+              storePendingLensUpload(tabId, message.dataUrl);
             }
             sendResponse({
               ok: true,
               autoAttachAttempted: false,
-              usePasteBadgeHint: true,
+              openExtensionUploadPage: true,
             });
             return;
           }
@@ -920,7 +895,7 @@ chrome.runtime.onMessage.addListener(
             sendResponse({
               ok: true,
               autoAttachAttempted: false,
-              usePasteBadgeHint: false,
+              openExtensionUploadPage: false,
             });
             return;
           }
@@ -936,7 +911,7 @@ chrome.runtime.onMessage.addListener(
           sendResponse({
             ok: true,
             autoAttachAttempted: true,
-            usePasteBadgeHint: false,
+            openExtensionUploadPage: false,
           });
           monitorAndAutoAttachTab(
             tabId,

@@ -79,6 +79,17 @@ describe('attachTargets: decodeDataUrlToBytes', () => {
     expect(Array.from(decoded.bytes)).toEqual(sampleBytes);
   });
 
+  it('decodes a small 1x1 PNG data URL cleanly to image/png bytes', () => {
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const decoded = decodeDataUrlToBytes(tinyPngDataUrl);
+    expect(decoded.mimeType).toBe('image/png');
+    expect(Array.from(decoded.bytes.slice(0, 8))).toEqual([
+      137, 80, 78, 71, 13, 10, 26, 10,
+    ]);
+    expect(decoded.bytes.length).toBeGreaterThan(20);
+  });
+
   it('throws on malformed or non-base64 data URLs', () => {
     expect(() => decodeDataUrlToBytes('https://example.com/a.png')).toThrow();
     expect(() => decodeDataUrlToBytes('data:text/plain,hello')).toThrow();
@@ -90,14 +101,14 @@ describe('attachTargets: permission decision logic', () => {
     expect(planImageDestinationAction('claude', true, true)).toEqual({
       openTab: true,
       runAutoAttach: true,
-      usePasteBadgeHint: false,
+      openExtensionUploadPage: false,
       showEnableAutoAttachLink: false,
       originPattern: 'https://claude.ai/*',
     });
     expect(planImageDestinationAction('claude', true, false)).toEqual({
       openTab: true,
       runAutoAttach: false,
-      usePasteBadgeHint: false,
+      openExtensionUploadPage: false,
       showEnableAutoAttachLink: true,
       originPattern: 'https://claude.ai/*',
     });
@@ -107,24 +118,24 @@ describe('attachTargets: permission decision logic', () => {
     expect(planImageDestinationAction('chatgpt', false, false)).toEqual({
       openTab: true,
       runAutoAttach: false,
-      usePasteBadgeHint: false,
+      openExtensionUploadPage: false,
       showEnableAutoAttachLink: true,
       originPattern: 'https://chatgpt.com/*',
     });
   });
 
-  it('never runs auto-attach for Google and uses the PASTE badge hint instead', () => {
+  it('routes Google to the extension upload page with no script injection and no badge', () => {
     expect(planImageDestinationAction('google', true, true)).toEqual({
       openTab: true,
       runAutoAttach: false,
-      usePasteBadgeHint: true,
+      openExtensionUploadPage: true,
       showEnableAutoAttachLink: false,
       originPattern: null,
     });
     expect(planImageDestinationAction('google', false, false)).toEqual({
       openTab: true,
       runAutoAttach: false,
-      usePasteBadgeHint: true,
+      openExtensionUploadPage: true,
       showEnableAutoAttachLink: false,
       originPattern: null,
     });

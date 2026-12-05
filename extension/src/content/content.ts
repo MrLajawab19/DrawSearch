@@ -2596,7 +2596,7 @@ class DrawSearchOverlay {
           false,
         );
         this.scheduleClose(1200);
-      } else if (destinationId === 'google' || res.usePasteBadgeHint) {
+      } else if (destinationId === 'google' || res.openExtensionUploadPage) {
         this.showPasteNotice(GOOGLE_IMAGE_PASTE_MESSAGE, false);
         this.scheduleClose(GOOGLE_IMAGE_CLOSE_DELAY_MS);
       } else {

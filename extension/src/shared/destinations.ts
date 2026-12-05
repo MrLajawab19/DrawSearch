@@ -23,14 +23,14 @@ export const MAX_PREFILL_ENCODED_LENGTH = 1800;
 export const IMAGE_COPIED_PASTE_MESSAGE = 'Image copied. Press Ctrl+V in the chat box.';
 export const IMAGE_MODE_CLOSE_DELAY_MS = 2000;
 export const GOOGLE_IMAGE_PASTE_MESSAGE =
-  'Image copied. On the Google page, press Ctrl+V.';
+  'Searching Google with your image. If Google shows an upload box instead, press Ctrl+V.';
 export const GOOGLE_IMAGE_CLOSE_DELAY_MS = 3000;
-export const GOOGLE_PASTE_BADGE_TEXT = 'PASTE';
-export const GOOGLE_PASTE_BADGE_COLOR = '#1a73e8';
-export const GOOGLE_PASTE_BADGE_TITLE =
-  'Image copied. Press Ctrl+V on the Google page.';
-export const GOOGLE_PASTE_BADGE_TIMEOUT_MS = 20000;
+export const LENS_UPLOAD_PENDING_TTL_MS = 10000;
 export const DEFAULT_ACTION_TITLE = 'DrawSearch Capture (Alt+Shift+S)';
+// Unofficial Google Lens image upload form endpoints (not a public/documented API).
+// LENS_UPLOAD_URL is active for POSTing multipart/form-data (`encoded_image`); LENS_UPLOAD_URL_ALT is retained as a fallback reference.
+export const LENS_UPLOAD_URL = 'https://lens.google.com/v3/upload';
+export const LENS_UPLOAD_URL_ALT = 'https://lens.google.com/upload';
 export const READ_WITH_AI_PROMPT =
   'Transcribe all text in this image exactly, line by line, keeping the original order. Output only the text.';
 
@@ -181,94 +181,56 @@ export function getDestinationLabel(destination: ActionDestinationId): string {
   return DESTINATION_URLS[destination].label;
 }
 
-export interface TabPasteBadgeState {
-  tabId: number;
-  active: boolean;
-  createdAtMs: number;
-  timeoutMs: number;
-  initialLoadCompleted: boolean;
+export interface PendingImageEntry {
+  dataUrl: string;
+  expiresAtMs: number;
 }
 
-export type PasteBadgeDecision =
-  | { clear: false }
-  | { clear: true; reason: 'timeout' | 'navigation-started' | 'tab-closed' };
+/**
+ * Memory-only store for cropped PNG data URLs awaiting pickup by lens-upload.html.
+ * Entries are take-once (deleted immediately when read) and expire after ttlMs (10s).
+ */
+export class PendingImageStore {
+  private readonly entries = new Map<number, PendingImageEntry>();
 
-export function createTabPasteBadgeState(
-  tabId: number,
-  createdAtMs: number,
-  timeoutMs = GOOGLE_PASTE_BADGE_TIMEOUT_MS,
-): TabPasteBadgeState {
-  return {
-    tabId,
-    active: true,
-    createdAtMs,
-    timeoutMs,
-    initialLoadCompleted: false,
-  };
-}
+  constructor(private readonly ttlMs = LENS_UPLOAD_PENDING_TTL_MS) {}
 
-export function getPasteBadgeRemainingMs(
-  state: TabPasteBadgeState,
-  nowMs: number,
-): number {
-  if (!state.active) {
-    return 0;
-  }
-  return Math.max(0, state.timeoutMs - (nowMs - state.createdAtMs));
-}
-
-export function shouldClearPasteBadgeOnTabUpdate(
-  state: TabPasteBadgeState,
-  updatedTabId: number,
-  status: string | undefined,
-  nowMs: number,
-): PasteBadgeDecision {
-  if (!state.active || updatedTabId !== state.tabId) {
-    return { clear: false };
+  put(tabId: number, dataUrl: string, nowMs = Date.now()): void {
+    this.pruneExpired(nowMs);
+    this.entries.set(tabId, {
+      dataUrl,
+      expiresAtMs: nowMs + this.ttlMs,
+    });
   }
 
-  if (nowMs - state.createdAtMs >= state.timeoutMs) {
-    state.active = false;
-    return { clear: true, reason: 'timeout' };
-  }
-
-  // Keep the badge through the initial lens.google.com -> www.google.com load/redirect.
-  if (!state.initialLoadCompleted) {
-    if (status === 'complete') {
-      state.initialLoadCompleted = true;
+  take(tabId: number, nowMs = Date.now()): string | null {
+    const entry = this.entries.get(tabId);
+    if (!entry) {
+      return null;
     }
-    return { clear: false };
+    this.entries.delete(tabId);
+    if (nowMs >= entry.expiresAtMs) {
+      return null;
+    }
+    return entry.dataUrl;
   }
 
-  if (status === 'loading') {
-    state.active = false;
-    return { clear: true, reason: 'navigation-started' };
+  delete(tabId: number): void {
+    this.entries.delete(tabId);
   }
 
-  return { clear: false };
-}
+  pruneExpired(nowMs = Date.now()): number {
+    let removed = 0;
+    for (const [tabId, entry] of this.entries.entries()) {
+      if (nowMs >= entry.expiresAtMs) {
+        this.entries.delete(tabId);
+        removed++;
+      }
+    }
+    return removed;
+  }
 
-export function shouldClearPasteBadgeOnTimeout(
-  state: TabPasteBadgeState,
-  nowMs: number,
-): PasteBadgeDecision {
-  if (!state.active) {
-    return { clear: false };
+  get size(): number {
+    return this.entries.size;
   }
-  if (nowMs - state.createdAtMs >= state.timeoutMs) {
-    state.active = false;
-    return { clear: true, reason: 'timeout' };
-  }
-  return { clear: false };
-}
-
-export function clearPasteBadgeOnTabClose(
-  state: TabPasteBadgeState,
-  closedTabId: number,
-): PasteBadgeDecision {
-  if (!state.active || closedTabId !== state.tabId) {
-    return { clear: false };
-  }
-  state.active = false;
-  return { clear: true, reason: 'tab-closed' };
 }

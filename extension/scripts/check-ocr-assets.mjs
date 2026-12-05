@@ -7,6 +7,8 @@ const requiredFiles = [
   'manifest.json',
   'background.js',
   'content.js',
+  'lens-upload.html',
+  'lens-upload.js',
   'offscreen.html',
   'offscreen.js',
   'notice.html',

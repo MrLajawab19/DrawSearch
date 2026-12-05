@@ -88,7 +88,7 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 0.10.12 &middot; Last updated: 2026-12-06</p>
+    <p class="meta">Version 0.10.13 &middot; Last updated: 2026-12-06</p>
 
     <p>
       DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
@@ -133,7 +133,7 @@
         URL so you can inspect it first, and only copies it or opens the link if you explicitly click <strong>Copy</strong> or <strong>Open</strong>.
       </li>
       <li>
-        <strong>Image mode &mdash; Search Google:</strong> Copies the cropped selection PNG to your local clipboard and opens Google visual search in a new tab (showing a temporary toolbar paste reminder) so you can paste the image with <code>Ctrl+V</code>. No script is injected into any Google page.
+        <strong>Image mode &mdash; Search Google:</strong> Copies the cropped selection PNG to your local clipboard as a fallback and opens a temporary extension upload page that submits the image directly to Google Lens (<code>https://lens.google.com/v3/upload</code>) only when you click <strong>Search Google</strong> (the same image-search mechanism used by Chrome's New Tab page). The image is held in browser memory only until the upload starts (or expires after 10 seconds), is never saved to disk or storage, and no script is injected into any Google page.
       </li>
       <li>
         <strong>Image mode &mdash; Ask Claude / Ask ChatGPT:</strong> Places the cropped selection PNG on your local clipboard and opens <code>https://claude.ai/new</code> or <code>https://chatgpt.com/</code> in a new tab (if you entered an optional question, it is added via <code>?q=&hellip;</code>). Unless you have explicitly granted optional site permission for ChatGPT or Claude in Settings or Onboarding, DrawSearch does not touch those pages at all and you press <code>Ctrl+V</code> yourself. If you opt in for ChatGPT or Claude, DrawSearch runs a small local script on that newly opened tab only after you click Ask or Read with AI, strictly to place the image you selected into the chat input &mdash; and reads nothing from those pages.

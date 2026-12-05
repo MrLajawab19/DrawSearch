@@ -46,6 +46,7 @@ export default defineConfig({
           import.meta.dirname,
           'src/background/background.ts',
         ),
+        'lens-upload': path.resolve(import.meta.dirname, 'lens-upload.html'),
         notice: path.resolve(import.meta.dirname, 'notice.html'),
         offscreen: path.resolve(import.meta.dirname, 'offscreen.html'),
         onboarding: path.resolve(import.meta.dirname, 'onboarding.html'),

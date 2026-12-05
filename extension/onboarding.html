@@ -328,7 +328,7 @@
             <div class="step-num">Step 3</div>
             <h3>Act</h3>
             <p>
-              In Image mode, click <strong>Copy image</strong> (or press <kbd>Ctrl+C</kbd>) to write the selection PNG only to your local clipboard, or click <strong>Ask ChatGPT</strong>, <strong>Ask Claude</strong>, <strong>Read with AI</strong> (asks your default AI to transcribe text from stylized images or hard graphics cleanly), or <strong>Search Google</strong> (copies the PNG to your clipboard for you to press <kbd>Ctrl+V</kbd>). Drag the panel header to move the panel, or click the minus button to collapse it. In Text mode, copy text or Markdown, or send text to Google, Claude, or ChatGPT.
+              In Image mode, click <strong>Copy image</strong> (or press <kbd>Ctrl+C</kbd>) to write the selection PNG only to your local clipboard, click <strong>Search Google</strong> to search with your image directly (kept in memory only until the upload starts), or click <strong>Ask ChatGPT</strong>, <strong>Ask Claude</strong>, or <strong>Read with AI</strong> (asks your default AI to transcribe text from stylized images or hard graphics cleanly). Drag the panel header to move the panel, or click the minus button to collapse it. In Text mode, copy text or Markdown, or send text to Google, Claude, or ChatGPT.
             </p>
           </div>
         </div>
@@ -350,7 +350,7 @@
             <h3 class="label-click">Sent Only When You Click</h3>
             <ul>
               <li>Nothing leaves your browser automatically.</li>
-              <li>In <strong>Image mode</strong>, clicking <strong>Search Google</strong> copies the selection PNG to your clipboard and opens Google so you can paste with <kbd>Ctrl+V</kbd>. Clicking <strong>Ask Claude</strong> or <strong>Ask ChatGPT</strong> puts the PNG on your clipboard and opens the site (plus an optional <code>?q=</code> question) for <kbd>Ctrl+V</kbd> — or, if you opt in below, places the image into the chat box for you.</li>
+              <li>In <strong>Image mode</strong>, clicking <strong>Search Google</strong> uploads your selection PNG directly to Google Lens only when clicked (kept in memory only until upload starts, with a clipboard fallback). Clicking <strong>Ask Claude</strong> or <strong>Ask ChatGPT</strong> puts the PNG on your clipboard and opens the site (plus an optional <code>?q=</code> question) for <kbd>Ctrl+V</kbd> — or, if you opt in below, places the image into the chat box for you.</li>
               <li>In <strong>Text mode</strong>, extracted text leaves your device only when you click <strong>Search Google</strong>, <strong>Ask Claude</strong>, <strong>Ask ChatGPT</strong>, or <strong>Explain error</strong>.</li>
               <li>No accounts, no analytics, and no remote scripts.</li>
             </ul>
@@ -361,7 +361,7 @@
       <section class="card">
         <h2>4. Auto-attach image (Optional, ChatGPT &amp; Claude)</h2>
         <p>
-          DrawSearch works without extra site permissions using your clipboard. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable either site below, DrawSearch runs a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (Google does not allow extensions to auto-attach, so <strong>Search Google</strong> copies your image and opens Google for you to press <kbd>Ctrl+V</kbd>.) You can turn permissions on or off here or in <a href="options.html">Settings</a> anytime.
+          DrawSearch works without extra site permissions using your clipboard. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable either site below, DrawSearch runs a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (<strong>Search Google</strong> uploads your selection directly when clicked—with no Google site permission needed.) You can turn permissions on or off here or in <a href="options.html">Settings</a> anytime.
         </p>
         <div class="attach-list">
           <div class="attach-row">

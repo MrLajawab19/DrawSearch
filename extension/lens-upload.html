@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DrawSearch · Searching Google</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        background: #0f172a;
+        color: #f8fafc;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 420px;
+        width: 100%;
+        text-align: center;
+        background: #1e293b;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 12px;
+        padding: 24px;
+      }
+      .status-text {
+        font-size: 14px;
+        color: #cbd5e1;
+      }
+      .error-box {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+      .error-text {
+        font-size: 15px;
+        font-weight: 600;
+        color: #f8fafc;
+      }
+      .hint-text {
+        font-size: 13px;
+        color: #94a3b8;
+      }
+      button {
+        background: #1a73e8;
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        padding: 9px 18px;
+        font-size: 13px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1557b0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <p id="status-text" class="status-text">Searching Google...</p>
+
+      <div id="error-box" class="error-box" hidden>
+        <p id="error-text" class="error-text">Could not start the Google search</p>
+        <p class="hint-text">Your selection image is on the clipboard &mdash; press Ctrl+V after opening Google Lens.</p>
+        <button id="open-lens-btn" type="button">Open Google Lens</button>
+      </div>
+
+      <form
+        id="lens-upload-form"
+        method="POST"
+        enctype="multipart/form-data"
+        target="_self"
+        action="https://lens.google.com/v3/upload"
+        hidden
+      >
+        <input id="encoded-image-input" type="file" name="encoded_image" />
+      </form>
+    </main>
+
+    <script type="module" src="/src/lens-upload/lensUpload.ts"></script>
+  </body>
+</html>

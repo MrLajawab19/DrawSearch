@@ -157,14 +157,14 @@ export function decodeDataUrlToBytes(dataUrl: string): DecodedDataUrl {
 export interface ImageActionPlan {
   openTab: boolean;
   runAutoAttach: boolean;
-  usePasteBadgeHint: boolean;
+  openExtensionUploadPage: boolean;
   showEnableAutoAttachLink: boolean;
   originPattern: string | null;
 }
 
 /**
  * Pure permission decision logic for Image-mode destination clicks:
- * Google has no auto-attach and uses a tab-specific PASTE badge hint;
+ * Google opens the local lens-upload.html form page with no script injection or badge;
  * ChatGPT and Claude run auto-attach only when both origin AND clipboardRead are granted.
  */
 export function planImageDestinationAction(
@@ -176,7 +176,7 @@ export function planImageDestinationAction(
     return {
       openTab: true,
       runAutoAttach: false,
-      usePasteBadgeHint: true,
+      openExtensionUploadPage: true,
       showEnableAutoAttachLink: false,
       originPattern: null,
     };
@@ -186,7 +186,7 @@ export function planImageDestinationAction(
   return {
     openTab: true,
     runAutoAttach: canAutoAttach,
-    usePasteBadgeHint: false,
+    openExtensionUploadPage: false,
     showEnableAutoAttachLink: !canAutoAttach,
     originPattern: getOriginPatternForDestination(destination),
   };

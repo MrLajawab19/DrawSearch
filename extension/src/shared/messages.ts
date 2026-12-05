@@ -37,13 +37,27 @@ export type ExtensionMessage =
   | {
       target: 'background';
       type: 'DRAWSEARCH_OPEN_OPTIONS';
+    }
+  | {
+      target: 'background';
+      type: 'DRAWSEARCH_LENS_UPLOAD_READY';
+    };
+
+export type LensUploadReadyResponse =
+  | {
+      ok: true;
+      dataUrl: string;
+    }
+  | {
+      ok: false;
+      error: string;
     };
 
 export type ImageDestinationResponse =
   | {
       ok: true;
       autoAttachAttempted: boolean;
-      usePasteBadgeHint?: boolean;
+      openExtensionUploadPage?: boolean;
     }
   | {
       ok: false;

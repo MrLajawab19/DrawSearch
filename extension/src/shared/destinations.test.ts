@@ -4,21 +4,16 @@ import {
   buildAiImageDestinationLink,
   buildAiPrompt,
   buildGoogleSearchUrl,
-  clearPasteBadgeOnTabClose,
-  createTabPasteBadgeState,
   DEFAULT_AI_DESTINATION,
   DESTINATION_URLS,
-  getPasteBadgeRemainingMs,
   GOOGLE_IMAGE_CLOSE_DELAY_MS,
   GOOGLE_IMAGE_PASTE_MESSAGE,
-  GOOGLE_PASTE_BADGE_COLOR,
-  GOOGLE_PASTE_BADGE_TEXT,
-  GOOGLE_PASTE_BADGE_TIMEOUT_MS,
-  GOOGLE_PASTE_BADGE_TITLE,
+  LENS_UPLOAD_PENDING_TTL_MS,
+  LENS_UPLOAD_URL,
+  LENS_UPLOAD_URL_ALT,
   MAX_PREFILL_ENCODED_LENGTH,
+  PendingImageStore,
   READ_WITH_AI_PROMPT,
-  shouldClearPasteBadgeOnTabUpdate,
-  shouldClearPasteBadgeOnTimeout,
 } from './destinations';
 
 describe('Destinations: buildAiPrompt (FR-AI-3)', () => {
@@ -124,65 +119,47 @@ describe('Destinations: buildAiDestinationLink (FR-AI-1..3)', () => {
   });
 });
 
-describe('Destinations: Google tab PASTE badge timing & lifecycle', () => {
-  it('defines exact Google PASTE badge and 3s notice constants', () => {
-    expect(GOOGLE_PASTE_BADGE_TEXT).toBe('PASTE');
-    expect(GOOGLE_PASTE_BADGE_COLOR).toBe('#1a73e8');
-    expect(GOOGLE_PASTE_BADGE_TITLE).toBe(
-      'Image copied. Press Ctrl+V on the Google page.',
-    );
-    expect(GOOGLE_PASTE_BADGE_TIMEOUT_MS).toBe(20000);
+describe('Destinations: Google Lens upload constants & pending image store', () => {
+  it('defines unofficial Google Lens upload endpoints and 3s upload notice constants', () => {
+    expect(LENS_UPLOAD_URL).toBe('https://lens.google.com/v3/upload');
+    expect(LENS_UPLOAD_URL_ALT).toBe('https://lens.google.com/upload');
+    expect(LENS_UPLOAD_PENDING_TTL_MS).toBe(10000);
     expect(GOOGLE_IMAGE_PASTE_MESSAGE).toBe(
-      'Image copied. On the Google page, press Ctrl+V.',
+      'Searching Google with your image. If Google shows an upload box instead, press Ctrl+V.',
     );
     expect(GOOGLE_IMAGE_CLOSE_DELAY_MS).toBe(3000);
   });
 
-  it('keeps badge during initial redirect/load and clears after completion when navigation starts', () => {
-    const state = createTabPasteBadgeState(77, 1000, 20000);
+  it('reads pending image once per tab ID and removes it immediately (take-once)', () => {
+    const store = new PendingImageStore(10000);
+    store.put(101, 'data:image/png;base64,AAA', 1000);
+    store.put(202, 'data:image/png;base64,BBB', 1000);
+    expect(store.size).toBe(2);
 
-    // Other tabs are ignored
-    expect(
-      shouldClearPasteBadgeOnTabUpdate(state, 99, 'loading', 1100),
-    ).toEqual({ clear: false });
+    expect(store.take(101, 1500)).toBe('data:image/png;base64,AAA');
+    expect(store.take(101, 1501)).toBeNull();
+    expect(store.size).toBe(1);
 
-    // Initial lens.google.com -> www.google.com load stays active
-    expect(
-      shouldClearPasteBadgeOnTabUpdate(state, 77, 'loading', 1200),
-    ).toEqual({ clear: false });
-    expect(
-      shouldClearPasteBadgeOnTabUpdate(state, 77, 'complete', 2500),
-    ).toEqual({ clear: false });
-    expect(state.initialLoadCompleted).toBe(true);
-    expect(state.active).toBe(true);
-
-    // Subsequent navigation on that tab clears the badge
-    expect(
-      shouldClearPasteBadgeOnTabUpdate(state, 77, 'loading', 5000),
-    ).toEqual({ clear: true, reason: 'navigation-started' });
-    expect(state.active).toBe(false);
+    expect(store.take(202, 2000)).toBe('data:image/png;base64,BBB');
+    expect(store.size).toBe(0);
   });
 
-  it('clears the badge at the 20-second timeout or when the tab closes', () => {
-    const timedState = createTabPasteBadgeState(88, 1000, 20000);
-    expect(getPasteBadgeRemainingMs(timedState, 15000)).toBe(6000);
-    expect(shouldClearPasteBadgeOnTimeout(timedState, 20999)).toEqual({
-      clear: false,
-    });
-    expect(shouldClearPasteBadgeOnTimeout(timedState, 21000)).toEqual({
-      clear: true,
-      reason: 'timeout',
-    });
-    expect(getPasteBadgeRemainingMs(timedState, 22000)).toBe(0);
+  it('expires unread pending images after 10 seconds and prunes stale entries', () => {
+    const store = new PendingImageStore(10000);
+    store.put(55, 'data:image/png;base64,OLD', 1000);
 
-    const closedState = createTabPasteBadgeState(99, 1000, 20000);
-    expect(clearPasteBadgeOnTabClose(closedState, 12)).toEqual({
-      clear: false,
-    });
-    expect(clearPasteBadgeOnTabClose(closedState, 99)).toEqual({
-      clear: true,
-      reason: 'tab-closed',
-    });
-    expect(closedState.active).toBe(false);
+    // Expired at 1000 + 10000 = 11000ms
+    expect(store.take(55, 11000)).toBeNull();
+    expect(store.size).toBe(0);
+
+    store.put(56, 'data:image/png;base64,EXPIRE_ON_PRUNE', 2000);
+    store.put(57, 'data:image/png;base64,FRESH', 9000);
+    expect(store.pruneExpired(12000)).toBe(1);
+    expect(store.size).toBe(1);
+    expect(store.take(57, 12500)).toBe('data:image/png;base64,FRESH');
+
+    store.put(58, 'data:image/png;base64,DEL', 13000);
+    store.delete(58);
+    expect(store.take(58, 13010)).toBeNull();
   });
 });
