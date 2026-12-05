@@ -1,7 +1,16 @@
 /**
  * Constants and pure helpers for optional auto-attach on supported destinations.
- * Keep all site selectors, origin permission patterns, and timeouts here so
- * updates require editing only this file.
+ *
+ * HOW TO UPDATE SELECTORS WHEN A SITE CHANGES ITS DOM:
+ * 1. Edit only the `ATTACH_TARGETS[site]` entry below.
+ * 2. `composerSelectors`: ordered CSS selectors for the visible, enabled chat box
+ *    or paste target (tried first for trusted `execCommand('paste')`, simulated
+ *    `paste`, and `drop`; hidden `<input type="file">` elements are automatically
+ *    ignored when looking for a paste target).
+ * 3. `fileInputSelectors`: ordered CSS selectors for `<input type="file">` used
+ *    by the file-input attachment method (may be visually hidden).
+ * 4. `attachmentSelectors`: CSS selectors counted before/after each method to
+ *    confirm that an image preview or attachment element appeared within 3s.
  */
 
 import type { ActionDestinationId } from './destinations';
@@ -10,7 +19,7 @@ export interface AttachTargetConfig {
   id: ActionDestinationId;
   label: string;
   originPattern: string;
-  targetSelectors: string[];
+  composerSelectors: string[];
   fileInputSelectors: string[];
   attachmentSelectors: string[];
   waitTimeoutMs: number;
@@ -19,14 +28,15 @@ export interface AttachTargetConfig {
 
 export const ATTACH_WAIT_TIMEOUT_MS = 15000;
 export const ATTACH_DETECT_TIMEOUT_MS = 3000;
-export const TAB_LOAD_TIMEOUT_MS = 20000;
+export const TAB_ATTACH_WINDOW_MS = 20000;
+export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
 
 export const ATTACH_TARGETS: Record<ActionDestinationId, AttachTargetConfig> = {
   chatgpt: {
     id: 'chatgpt',
     label: 'ChatGPT',
     originPattern: 'https://chatgpt.com/*',
-    targetSelectors: ['#prompt-textarea', 'form div[contenteditable="true"]'],
+    composerSelectors: ['#prompt-textarea', 'form div[contenteditable="true"]'],
     fileInputSelectors: ['input[type="file"]'],
     attachmentSelectors: [
       'form img',
@@ -41,10 +51,9 @@ export const ATTACH_TARGETS: Record<ActionDestinationId, AttachTargetConfig> = {
     id: 'claude',
     label: 'Claude',
     originPattern: 'https://claude.ai/*',
-    targetSelectors: [
+    composerSelectors: [
       'div.ProseMirror[contenteditable="true"]',
       'div[contenteditable="true"]',
-      'input[type="file"]',
     ],
     fileInputSelectors: ['input[type="file"]'],
     attachmentSelectors: [
@@ -60,7 +69,7 @@ export const ATTACH_TARGETS: Record<ActionDestinationId, AttachTargetConfig> = {
     id: 'google',
     label: 'Google Lens',
     originPattern: 'https://lens.google.com/*',
-    targetSelectors: ['input[type="file"]', 'body'],
+    composerSelectors: ['[role="textbox"]', 'textarea', 'body'],
     fileInputSelectors: ['input[type="file"]'],
     attachmentSelectors: ['img[src^="blob:"]', 'img[src^="data:"]'],
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
@@ -84,6 +93,33 @@ export function getOriginPatternForDestination(
   destination: ActionDestinationId,
 ): string {
   return ATTACH_TARGETS[destination].originPattern;
+}
+
+export function getRequestPermissionsPayload(
+  destination: ActionDestinationId,
+): chrome.permissions.Permissions {
+  return {
+    permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
+    origins: [getOriginPatternForDestination(destination)],
+  };
+}
+
+export function getPermissionsToRemoveOnDisable(
+  disabledSite: ActionDestinationId,
+  otherGrantedSites: ActionDestinationId[],
+): chrome.permissions.Permissions {
+  const stillHasOtherEnabledSite = otherGrantedSites.some(
+    (site) => site !== disabledSite,
+  );
+  if (stillHasOtherEnabledSite) {
+    return {
+      origins: [getOriginPatternForDestination(disabledSite)],
+    };
+  }
+  return {
+    permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
+    origins: [getOriginPatternForDestination(disabledSite)],
+  };
 }
 
 export interface DecodedDataUrl {
@@ -125,17 +161,18 @@ export interface ImageActionPlan {
 
 /**
  * Pure permission decision logic for Image-mode destination clicks:
- * always opens the destination tab, runs auto-attach only if permission is granted,
- * and shows the "Turn on auto-attach" link only when permission is not granted.
+ * runs auto-attach only when both the site origin AND clipboardRead are granted.
  */
 export function planImageDestinationAction(
   destination: ActionDestinationId,
   hasOriginPermission: boolean,
+  hasClipboardReadPermission = hasOriginPermission,
 ): ImageActionPlan {
+  const canAutoAttach = hasOriginPermission && hasClipboardReadPermission;
   return {
     openTab: true,
-    runAutoAttach: hasOriginPermission,
-    showEnableAutoAttachLink: !hasOriginPermission,
+    runAutoAttach: canAutoAttach,
+    showEnableAutoAttachLink: !canAutoAttach,
     originPattern: getOriginPatternForDestination(destination),
   };
 }

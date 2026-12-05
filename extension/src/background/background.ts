@@ -1,12 +1,20 @@
-import { attachImageToPage } from '../shared/attachScript';
+import {
+  createTabAttachState,
+  handleAttemptSettled,
+  handleTabCompleteEvent,
+} from '../shared/attachPlanner';
+import { attachImageToPage, type AttachImageResult } from '../shared/attachScript';
 import {
   getAttachTarget,
+  OPTIONAL_CLIPBOARD_READ_PERMISSION,
   planImageDestinationAction,
-  TAB_LOAD_TIMEOUT_MS,
+  TAB_ATTACH_WINDOW_MS,
+  type AttachTargetConfig,
 } from '../shared/attachTargets';
 import {
   buildAiImageDestinationLink,
   DESTINATION_URLS,
+  type ActionDestinationId,
 } from '../shared/destinations';
 import {
   getUnsupportedCaptureReason,
@@ -239,59 +247,202 @@ chrome.windows.onRemoved.addListener((windowId) => {
   }
 });
 
+const attachedTabIds = new Set<number>();
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  attachedTabIds.delete(tabId);
+});
+
 /**
- * Waits up to timeoutMs for a newly opened tab to reach status === 'complete'.
+ * Monitors a newly created tab for up to 20s, re-injecting on every `complete`
+ * update (redirects / SPA hydration) until `{ ok: true }` or timeout.
  */
-function waitForTabComplete(tabId: number, timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
+function monitorAndAutoAttachTab(
+  tabId: number,
+  destination: ActionDestinationId,
+  dataUrl: string,
+  target: AttachTargetConfig,
+): void {
+  const runId = `${tabId}-${Date.now()}`;
+  const state = createTabAttachState(
+    tabId,
+    runId,
+    Date.now(),
+    TAB_ATTACH_WINDOW_MS,
+  );
+  let cleanedUp = false;
 
-    const cleanup = () => {
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      chrome.tabs.onRemoved.removeListener(onRemoved);
-      clearTimeout(timerId);
-    };
+  const cleanup = () => {
+    if (cleanedUp) {
+      return;
+    }
+    cleanedUp = true;
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+    chrome.tabs.onRemoved.removeListener(onRemoved);
+    clearTimeout(timerId);
+  };
 
-    const finish = (loaded: boolean) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      resolve(loaded);
-    };
-
-    const onUpdated = (
-      updatedTabId: number,
-      changeInfo: chrome.tabs.TabChangeInfo,
-    ) => {
-      if (updatedTabId === tabId && changeInfo.status === 'complete') {
-        finish(true);
-      }
-    };
-
-    const onRemoved = (removedTabId: number) => {
-      if (removedTabId === tabId) {
-        finish(false);
-      }
-    };
-
-    const timerId = setTimeout(() => finish(false), timeoutMs);
-
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.onRemoved.addListener(onRemoved);
-
-    void chrome.tabs
-      .get(tabId)
-      .then((tab) => {
-        if (tab?.status === 'complete') {
-          finish(true);
-        }
-      })
-      .catch(() => {
-        finish(false);
+  const runAttempt = async (attempt: number): Promise<void> => {
+    if (attachedTabIds.has(tabId)) {
+      state.attached = true;
+      state.inFlight = false;
+      console.log('[DrawSearch][attach] per-tab guard blocked duplicate attempt', {
+        tabId,
+        attempt,
       });
-  });
+      cleanup();
+      return;
+    }
+
+    console.log('[DrawSearch][attach] executeScript attempt start', {
+      tabId,
+      attempt,
+      destination,
+    });
+
+    let ok = false;
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: attachImageToPage,
+        args: [destination, dataUrl, target, attempt, runId],
+      });
+      const result = results?.[0]?.result as AttachImageResult | undefined;
+      console.log('[DrawSearch][attach] executeScript result', {
+        tabId,
+        attempt,
+        result: result ?? null,
+      });
+      ok = Boolean(result?.ok);
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      console.log('[DrawSearch][attach] executeScript threw', {
+        tabId,
+        attempt,
+        error: errorMsg,
+      });
+      ok = false;
+    }
+
+    if (ok) {
+      attachedTabIds.add(tabId);
+    }
+
+    const decision = handleAttemptSettled(state, ok, Date.now());
+    if (decision.action === 'done') {
+      console.log('[DrawSearch][attach] attached successfully, stopping listener', {
+        tabId,
+        attempt,
+      });
+      cleanup();
+      return;
+    }
+
+    if (decision.action === 'give-up') {
+      console.log('[DrawSearch][attach] stopping retries', {
+        tabId,
+        reason: decision.reason,
+      });
+      cleanup();
+      return;
+    }
+
+    if (decision.action === 'retry-now') {
+      void runAttempt(decision.attempt);
+    }
+  };
+
+  const processCompleteStatus = () => {
+    if (attachedTabIds.has(tabId)) {
+      state.attached = true;
+      console.log('[DrawSearch][attach] per-tab guard: already attached', {
+        tabId,
+      });
+      cleanup();
+      return;
+    }
+
+    const decision = handleTabCompleteEvent(state, Date.now());
+    if (decision.action === 'launch') {
+      void runAttempt(decision.attempt);
+    } else if (decision.action === 'queue') {
+      console.log('[DrawSearch][attach] complete queued while attempt in flight', {
+        tabId,
+      });
+    } else {
+      console.log('[DrawSearch][attach] ignoring complete event', {
+        tabId,
+        reason: decision.reason,
+      });
+      if (decision.reason === 'already-attached' || decision.reason === 'tab-closed' || decision.reason === 'window-expired') {
+        cleanup();
+      }
+    }
+  };
+
+  const onUpdated = (
+    updatedTabId: number,
+    changeInfo: chrome.tabs.TabChangeInfo,
+    tab: chrome.tabs.Tab,
+  ) => {
+    if (updatedTabId !== tabId) {
+      return;
+    }
+    console.log('[DrawSearch][attach] tabs.onUpdated', {
+      tabId,
+      status: changeInfo.status ?? null,
+      url: changeInfo.url ?? tab?.url ?? null,
+    });
+    if (changeInfo.status === 'complete') {
+      processCompleteStatus();
+    }
+  };
+
+  const onRemoved = (removedTabId: number) => {
+    if (removedTabId !== tabId) {
+      return;
+    }
+    state.closed = true;
+    console.log('[DrawSearch][attach] tab closed before attach finished', {
+      tabId,
+    });
+    cleanup();
+  };
+
+  const timerId = setTimeout(() => {
+    console.log('[DrawSearch][attach] 20s attach window timed out', {
+      tabId,
+      attemptCount: state.attemptCount,
+      attached: state.attached,
+    });
+    if (!state.inFlight) {
+      cleanup();
+    } else {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+    }
+  }, TAB_ATTACH_WINDOW_MS);
+
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  chrome.tabs.onRemoved.addListener(onRemoved);
+
+  void chrome.tabs
+    .get(tabId)
+    .then((tab) => {
+      console.log('[DrawSearch][attach] initial tab state', {
+        tabId,
+        status: tab?.status ?? null,
+        url: tab?.url ?? null,
+      });
+      if (tab?.status === 'complete') {
+        processCompleteStatus();
+      }
+    })
+    .catch((err) => {
+      console.log('[DrawSearch][attach] initial tabs.get failed', {
+        tabId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
 }
 
 // FR-OCR-1, NFR-PR-1, FR-SRC-1, FR-AI-1: Relay OCR requests and open destination tabs
@@ -383,21 +534,42 @@ chrome.runtime.onMessage.addListener(
             );
           }
 
-          let hasPermission = false;
+          let hasOriginPermission = false;
+          let hasClipboardReadPermission = false;
           try {
-            hasPermission = await chrome.permissions.contains({
+            hasOriginPermission = await chrome.permissions.contains({
               origins: [target.originPattern],
             });
+            hasClipboardReadPermission = await chrome.permissions.contains({
+              permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
+            });
           } catch {
-            hasPermission = false;
+            hasOriginPermission = false;
+            hasClipboardReadPermission = false;
           }
 
           const plan = planImageDestinationAction(
             message.destination,
-            hasPermission,
+            hasOriginPermission,
+            hasClipboardReadPermission,
           );
+
+          console.log('[DrawSearch][attach] permission check', {
+            destination: message.destination,
+            origin: target.originPattern,
+            hasOriginPermission,
+            hasClipboardReadPermission,
+            runAutoAttach: plan.runAutoAttach,
+          });
+
           const createdTab = await chrome.tabs.create({ url: targetUrl });
           const tabId = createdTab?.id;
+
+          console.log('[DrawSearch][attach] tab opened', {
+            tabId: tabId ?? null,
+            destination: message.destination,
+            targetUrl,
+          });
 
           if (!plan.runAutoAttach || typeof tabId !== 'number') {
             sendResponse({ ok: true, autoAttachAttempted: false });
@@ -405,27 +577,7 @@ chrome.runtime.onMessage.addListener(
           }
 
           sendResponse({ ok: true, autoAttachAttempted: true });
-
-          const loaded = await waitForTabComplete(tabId, TAB_LOAD_TIMEOUT_MS);
-          if (!loaded) {
-            console.warn(
-              `[DrawSearch Extension] Tab ${tabId} did not finish loading within 20s for ${target.label}.`,
-            );
-            return;
-          }
-
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              func: attachImageToPage,
-              args: [message.destination, message.dataUrl, target],
-            });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            console.warn(
-              `[DrawSearch Extension] Auto-attach skipped/failed on ${target.label}: ${msg}`,
-            );
-          }
+          monitorAndAutoAttachTab(tabId, message.destination, message.dataUrl, target);
         } catch (err) {
           const errorMsg = err instanceof Error ? err.message : String(err);
           console.error(

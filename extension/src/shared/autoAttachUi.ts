@@ -3,7 +3,13 @@
  * rendered on both options.html and onboarding.html.
  */
 
-import { ATTACH_TARGETS, ORDERED_ATTACH_SITE_IDS } from './attachTargets';
+import {
+  getPermissionsToRemoveOnDisable,
+  getRequestPermissionsPayload,
+  OPTIONAL_CLIPBOARD_READ_PERMISSION,
+  ORDERED_ATTACH_SITE_IDS,
+  ATTACH_TARGETS,
+} from './attachTargets';
 import type { ActionDestinationId } from './destinations';
 
 export interface SitePermissionRowElements {
@@ -11,6 +17,17 @@ export interface SitePermissionRowElements {
   statusEl: HTMLElement | null;
   enableBtn: HTMLButtonElement | null;
   disableBtn: HTMLButtonElement | null;
+}
+
+async function isSiteFullyGranted(siteId: ActionDestinationId): Promise<boolean> {
+  if (typeof chrome === 'undefined' || !chrome.permissions?.contains) {
+    return false;
+  }
+  const origin = ATTACH_TARGETS[siteId].originPattern;
+  return chrome.permissions.contains({
+    permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
+    origins: [origin],
+  });
 }
 
 async function refreshSiteRow(row: SitePermissionRowElements): Promise<void> {
@@ -24,18 +41,29 @@ async function refreshSiteRow(row: SitePermissionRowElements): Promise<void> {
   }
 
   try {
-    const granted = await chrome.permissions.contains({ origins: [origin] });
+    const [hasOrigin, hasClipboardRead] = await Promise.all([
+      chrome.permissions.contains({ origins: [origin] }),
+      chrome.permissions.contains({
+        permissions: [OPTIONAL_CLIPBOARD_READ_PERMISSION],
+      }),
+    ]);
+    const granted = hasOrigin && hasClipboardRead;
     if (row.statusEl) {
-      row.statusEl.textContent = granted
-        ? 'Enabled'
-        : 'Not enabled (clipboard fallback)';
+      if (granted) {
+        row.statusEl.textContent = 'Enabled (site access + trusted paste)';
+      } else if (hasOrigin && !hasClipboardRead) {
+        row.statusEl.textContent =
+          'Needs re-enable (missing trusted paste permission)';
+      } else {
+        row.statusEl.textContent = 'Not enabled (clipboard fallback)';
+      }
       row.statusEl.dataset.granted = granted ? 'true' : 'false';
     }
     if (row.enableBtn) {
       row.enableBtn.hidden = granted;
     }
     if (row.disableBtn) {
-      row.disableBtn.hidden = !granted;
+      row.disableBtn.hidden = !hasOrigin;
     }
   } catch (err) {
     console.warn('[DrawSearch] Failed to query optional permission:', origin, err);
@@ -56,16 +84,22 @@ export function initAutoAttachPermissionsUi(doc: Document = document): void {
     }),
   );
 
+  const refreshAll = () => {
+    for (const r of rows) {
+      void refreshSiteRow(r);
+    }
+  };
+
   for (const row of rows) {
-    const origin = ATTACH_TARGETS[row.siteId].originPattern;
+    const payload = getRequestPermissionsPayload(row.siteId);
 
     row.enableBtn?.addEventListener('click', () => {
       if (!chrome?.permissions?.request) {
         return;
       }
-      // Call chrome.permissions.request directly from the click handler
-      chrome.permissions.request({ origins: [origin] }, () => {
-        void refreshSiteRow(row);
+      // Request site origin and clipboardRead together directly inside the click handler
+      chrome.permissions.request(payload, () => {
+        refreshAll();
       });
     });
 
@@ -73,24 +107,36 @@ export function initAutoAttachPermissionsUi(doc: Document = document): void {
       if (!chrome?.permissions?.remove) {
         return;
       }
-      void chrome.permissions
-        .remove({ origins: [origin] })
-        .catch((err) => {
-          console.warn('[DrawSearch] Failed to remove permission:', origin, err);
-        })
-        .finally(() => {
-          void refreshSiteRow(row);
-        });
+      void (async () => {
+        try {
+          const grantedChecks = await Promise.all(
+            ORDERED_ATTACH_SITE_IDS.map(async (id) => ({
+              id,
+              granted: await isSiteFullyGranted(id),
+            })),
+          );
+          const otherGrantedSites = grantedChecks
+            .filter((item) => item.granted)
+            .map((item) => item.id);
+          const removePayload = getPermissionsToRemoveOnDisable(
+            row.siteId,
+            otherGrantedSites,
+          );
+          await chrome.permissions.remove(removePayload);
+        } catch (err) {
+          console.warn(
+            '[DrawSearch] Failed to remove permission:',
+            row.siteId,
+            err,
+          );
+        } finally {
+          refreshAll();
+        }
+      })();
     });
 
     void refreshSiteRow(row);
   }
-
-  const refreshAll = () => {
-    for (const row of rows) {
-      void refreshSiteRow(row);
-    }
-  };
 
   chrome?.permissions?.onAdded?.addListener(refreshAll);
   chrome?.permissions?.onRemoved?.addListener(refreshAll);

@@ -44,6 +44,9 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 ### `optional_host_permissions` (`https://claude.ai/*`, `https://chatgpt.com/*`, `https://lens.google.com/*`)
 None of these origins are requested at install or listed in required `host_permissions`; DrawSearch works out of the box using clipboard copy plus `Ctrl+V`. When a user explicitly clicks **Enable** for a destination in Onboarding (`onboarding.html`) or Settings (`options.html`), `chrome.permissions.request` grants access solely for that origin so DrawSearch can run `chrome.scripting.executeScript` on the newly opened destination tab **only after the user clicks Ask or Search in Image mode**, and **only to place the selected image file into the composer/upload input**. The injected script reads nothing (no text, cookies, storage, or input values) from those pages, and the user can click **Disable** anytime to revoke it via `chrome.permissions.remove`.
 
+### `optional_permissions`: `clipboardRead`
+Used only to paste the image the extension itself just placed on the clipboard into the chat box (`document.execCommand('paste')`), and only after the user enables auto-attach and clicks Ask or Search. Requested alongside the site origin only when clicking **Enable**; never requested at install, and DrawSearch never calls `navigator.clipboard.read` / `readText` or reads or stores clipboard content.
+
 ---
 
 ## Chrome Web Store Privacy & Compliance Dashboard Answers

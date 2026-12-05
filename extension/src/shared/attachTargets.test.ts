@@ -4,6 +4,8 @@ import {
   decodeDataUrlToBytes,
   getAttachTarget,
   getOriginPatternForDestination,
+  getPermissionsToRemoveOnDisable,
+  getRequestPermissionsPayload,
   planImageDestinationAction,
 } from './attachTargets';
 
@@ -20,16 +22,42 @@ describe('attachTargets: destination to origin mapping & selectors', () => {
     );
   });
 
-  it('stores selectors cleanly per site entry in ATTACH_TARGETS', () => {
-    expect(getAttachTarget('chatgpt').targetSelectors).toEqual([
+  it('stores composer and file input selectors cleanly per site entry in ATTACH_TARGETS', () => {
+    expect(getAttachTarget('chatgpt').composerSelectors).toEqual([
       '#prompt-textarea',
       'form div[contenteditable="true"]',
     ]);
-    expect(ATTACH_TARGETS.claude.targetSelectors).toContain('input[type="file"]');
-    expect(ATTACH_TARGETS.google.targetSelectors).toEqual([
-      'input[type="file"]',
-      'body',
+    expect(ATTACH_TARGETS.claude.composerSelectors).toEqual([
+      'div.ProseMirror[contenteditable="true"]',
+      'div[contenteditable="true"]',
     ]);
+    expect(ATTACH_TARGETS.claude.fileInputSelectors).toEqual([
+      'input[type="file"]',
+    ]);
+    expect(ATTACH_TARGETS.google.fileInputSelectors).toEqual([
+      'input[type="file"]',
+    ]);
+    expect(ATTACH_TARGETS.google.composerSelectors).toContain('body');
+  });
+
+  it('builds combined origin + clipboardRead permission request and selective remove payloads', () => {
+    expect(getRequestPermissionsPayload('claude')).toEqual({
+      permissions: ['clipboardRead'],
+      origins: ['https://claude.ai/*'],
+    });
+
+    // When another site stays enabled, keep clipboardRead
+    expect(
+      getPermissionsToRemoveOnDisable('chatgpt', ['chatgpt', 'claude']),
+    ).toEqual({
+      origins: ['https://chatgpt.com/*'],
+    });
+
+    // When last enabled site is disabled, also revoke clipboardRead
+    expect(getPermissionsToRemoveOnDisable('chatgpt', ['chatgpt'])).toEqual({
+      permissions: ['clipboardRead'],
+      origins: ['https://chatgpt.com/*'],
+    });
   });
 });
 
@@ -50,23 +78,29 @@ describe('attachTargets: decodeDataUrlToBytes', () => {
 });
 
 describe('attachTargets: permission decision logic', () => {
-  it('enables auto-attach and hides settings link only when permission is granted', () => {
-    expect(planImageDestinationAction('claude', true)).toEqual({
+  it('enables auto-attach only when BOTH site origin and clipboardRead are granted', () => {
+    expect(planImageDestinationAction('claude', true, true)).toEqual({
       openTab: true,
       runAutoAttach: true,
       showEnableAutoAttachLink: false,
       originPattern: 'https://claude.ai/*',
     });
+    expect(planImageDestinationAction('claude', true, false)).toEqual({
+      openTab: true,
+      runAutoAttach: false,
+      showEnableAutoAttachLink: true,
+      originPattern: 'https://claude.ai/*',
+    });
   });
 
   it('falls back to clipboard + Turn on auto-attach link when permission is absent', () => {
-    expect(planImageDestinationAction('chatgpt', false)).toEqual({
+    expect(planImageDestinationAction('chatgpt', false, false)).toEqual({
       openTab: true,
       runAutoAttach: false,
       showEnableAutoAttachLink: true,
       originPattern: 'https://chatgpt.com/*',
     });
-    expect(planImageDestinationAction('google', false)).toEqual({
+    expect(planImageDestinationAction('google', false, true)).toEqual({
       openTab: true,
       runAutoAttach: false,
       showEnableAutoAttachLink: true,
