@@ -16,6 +16,11 @@ export type ExtensionMessage =
       target: 'offscreen';
       type: 'DRAWSEARCH_OFFSCREEN_OCR';
       cropDataUrl: string;
+    }
+  | {
+      target: 'background';
+      type: 'DRAWSEARCH_OPEN_TAB';
+      url: string;
     };
 
 export interface ToggleOffResponse {
@@ -24,6 +29,11 @@ export interface ToggleOffResponse {
 
 export interface OpenCaptureResponse {
   ok: boolean;
+}
+
+export interface OpenTabResponse {
+  ok: boolean;
+  error?: string;
 }
 
 export type OcrMessageResponse =

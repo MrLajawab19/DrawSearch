@@ -3,6 +3,7 @@ import {
   type ExtensionMessage,
   type OcrMessageResponse,
   type OpenCaptureResponse,
+  type OpenTabResponse,
   type ToggleOffResponse,
 } from '../shared/messages';
 
@@ -217,12 +218,12 @@ chrome.windows.onRemoved.addListener((windowId) => {
   }
 });
 
-// FR-OCR-1, NFR-PR-1: Relay in-memory OCR crop from content script to offscreen document
+// FR-OCR-1, NFR-PR-1, FR-SRC-1, FR-AI-1: Relay OCR requests and open destination tabs
 chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
     _sender,
-    sendResponse: (response: OcrMessageResponse) => void,
+    sendResponse: (response: OcrMessageResponse | OpenTabResponse) => void,
   ) => {
     if (!('target' in message) || message.target !== 'background') {
       return false;
@@ -249,6 +250,24 @@ chrome.runtime.onMessage.addListener(
             initFailed: true,
             error: errorMsg,
           });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === 'DRAWSEARCH_OPEN_TAB') {
+      (async () => {
+        try {
+          const parsed = new URL(message.url);
+          if (parsed.protocol !== 'https:') {
+            throw new Error(`Refusing non-HTTPS destination URL: ${parsed.protocol}`);
+          }
+          await chrome.tabs.create({ url: message.url });
+          sendResponse({ ok: true });
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          console.error('[DrawSearch Extension] Failed to open tab:', errorMsg);
+          sendResponse({ ok: false, error: errorMsg });
         }
       })();
       return true;

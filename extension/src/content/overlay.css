@@ -114,11 +114,12 @@ kbd {
   font-family: inherit;
 }
 
-/* Phase E2: OCR Result Panel (FR-CPY-1, FR-OCR-1..4) */
+/* Phase E2/E3: OCR Result Panel & Action Bar (FR-ACB-1..5, FR-CPY-1..3, FR-AI-1..8) */
 #result-panel {
   position: absolute;
-  width: 360px;
-  background: rgba(15, 23, 42, 0.94);
+  width: 420px;
+  max-width: calc(100vw - 24px);
+  background: rgba(15, 23, 42, 0.95);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -128,7 +129,7 @@ kbd {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   z-index: 10;
   pointer-events: auto;
   cursor: default;
@@ -152,6 +153,7 @@ kbd {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
 }
 
 #crop-preview-canvas {
@@ -190,58 +192,16 @@ kbd {
   text-overflow: ellipsis;
 }
 
-.header-right {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.copy-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #0284c7;
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px;
-  padding: 5px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.copy-button:hover:not(:disabled) {
-  background: #0369a1;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
-}
-
-.copy-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  background: #334155;
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-.copy-button.copied {
-  background: #16a34a;
-  color: #ffffff;
-  border-color: #22c55e;
-  box-shadow: 0 0 12px rgba(34, 197, 94, 0.4);
-}
-
 .panel-body {
   display: flex;
   flex-direction: column;
+  gap: 8px;
 }
 
 .ocr-textarea {
   width: 100%;
-  min-height: 100px;
-  max-height: 220px;
+  min-height: 92px;
+  max-height: 200px;
   background: rgba(0, 0, 0, 0.45);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 6px;
@@ -258,20 +218,105 @@ kbd {
   cursor: text;
 }
 
-.ocr-textarea:focus {
+.ocr-textarea:focus,
+.question-input:focus {
   border-color: #38bdf8;
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
 }
 
-.ocr-textarea::placeholder {
+.ocr-textarea::placeholder,
+.question-input::placeholder {
   color: #64748b;
   font-style: italic;
+}
+
+.question-input {
+  width: 100%;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: #f8fafc;
+  outline: none;
+  box-sizing: border-box;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: rgba(30, 41, 59, 0.9);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.action-btn.primary {
+  background: #0284c7;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.action-btn.primary:hover:not(:disabled) {
+  background: #0369a1;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
+.action-btn:hover:not(:disabled):not(.primary) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  background: #1e293b;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.action-btn.copied {
+  background: #16a34a;
+  color: #ffffff;
+  border-color: #22c55e;
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.4);
+}
+
+.disclosure-line {
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+
+.disclosure-line strong {
+  color: #38bdf8;
+  font-weight: 600;
 }
 
 .panel-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 6px;
 }
 
 .footer-hint {
