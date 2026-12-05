@@ -86,6 +86,12 @@ export const CLASSIFIER_HINT_TEXT = 'Looks like text';
 export const CLASSIFIER_HINT_IMAGE = 'Looks like an image';
 export const CLASSIFIER_HINT_MIXED = 'Looks like image + text';
 
+/** Thresholds (CSS px) and hint shown in Image mode for very small selections. */
+export const SMALL_SELECTION_MIN_WIDTH_PX = 120;
+export const SMALL_SELECTION_MIN_HEIGHT_PX = 60;
+export const SMALL_SELECTION_HINT_TEXT =
+  'Small area. Zoom the page (Ctrl +) and select again for better text.';
+
 /** Recommended button highlight styling driven by the selection classifier. */
 export const CLASSIFIER_RECOMMENDED_BG = 'linear-gradient(135deg, #0284c7, #0ea5e9)';
 export const CLASSIFIER_RECOMMENDED_BORDER = 'rgba(125, 211, 252, 0.85)';

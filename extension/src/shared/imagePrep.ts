@@ -815,3 +815,33 @@ export function isLowConfidenceOcrResult(
 ): boolean {
   return result.goodWordCount < 4 || result.meanConfidence < 60;
 }
+
+/**
+ * Filters recognized OCR tokens for word selection, highlights, and extracted text:
+ * - Always drops tokens matched by `isGarbageOcrToken` (no letters/digits, single char mixed with symbols, symbol-dominated).
+ * - Also drops stray single-character tokens (e.g. "2", "A" on stylized thumbnails) when low-confidence (< 60)
+ *   or when fewer than 2 multi-character words exist in the result.
+ */
+export function filterReliableOcrWords<T extends OcrScoredWord>(words: T[]): T[] {
+  if (words.length === 0) {
+    return [];
+  }
+
+  const nonGarbage = words.filter((w) => !isGarbageOcrToken(w.text));
+  let multiCharCount = 0;
+  for (const w of nonGarbage) {
+    const alnum = w.text.trim().match(/[\p{L}\p{N}]/gu) ?? [];
+    if (alnum.length >= 2) {
+      multiCharCount += 1;
+    }
+  }
+
+  return nonGarbage.filter((w) => {
+    const compact = w.text.trim().replace(/\s+/g, '');
+    const alnum = compact.match(/[\p{L}\p{N}]/gu) ?? [];
+    if (alnum.length <= 1) {
+      return w.confidence >= 60 && multiCharCount >= 2;
+    }
+    return true;
+  });
+}

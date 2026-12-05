@@ -28,7 +28,6 @@ import {
 } from '../shared/geometry';
 import {
   estimateCharWidth,
-  reconstructVisualLayout,
   type OcrWord,
 } from '../shared/layout';
 import type {
@@ -79,6 +78,9 @@ import {
   RECT_OUTER_GLOW_LAVENDER,
   RECT_OUTER_GLOW_LAVENDER_BLUR_PX,
   RECT_REVEAL_DURATION_MS,
+  SMALL_SELECTION_HINT_TEXT,
+  SMALL_SELECTION_MIN_HEIGHT_PX,
+  SMALL_SELECTION_MIN_WIDTH_PX,
   STROKE_HEAD_FADE_POINTS,
   STROKE_HEAD_GLOW_ALPHA,
   STROKE_HEAD_GLOW_COLOR_RGB,
@@ -121,6 +123,7 @@ import {
 import {
   buildOcrCandidates,
   computeOutsideWordBoxEdgeRatio,
+  filterReliableOcrWords,
   isLowConfidenceOcrResult,
   scoreOcrResult,
   shouldRunExtraOcrPasses,
@@ -168,6 +171,7 @@ class DrawSearchOverlay {
   private ocrStatusText: HTMLDivElement | null = null;
   private ocrTimingText: HTMLDivElement | null = null;
   private classifierHintEl: HTMLDivElement | null = null;
+  private smallSelectionHintEl: HTMLDivElement | null = null;
   private lowConfHintEl: HTMLDivElement | null = null;
   private tryReadWithAiBtn: HTMLButtonElement | null = null;
   private backToImageBtn: HTMLButtonElement | null = null;
@@ -240,6 +244,7 @@ class DrawSearchOverlay {
 
   private panelMode: PanelMode = 'idle';
   private isOcrRunning = false;
+  private isLowQualityOcr = false;
   private isCodeDetected = false;
   private defaultAiDestination: AiDestinationId = DEFAULT_AI_DESTINATION;
 
@@ -320,9 +325,10 @@ class DrawSearchOverlay {
               <div id="ocr-status-text" class="status-text">Selection ready</div>
               <div id="ocr-timing-text" class="timing-text"></div>
               <div id="classifier-hint" class="classifier-hint hidden"></div>
+              <div id="small-selection-hint" class="small-selection-hint hidden"></div>
               <div id="ocr-low-conf-hint" class="ocr-low-conf-hint hidden" role="status">
                 <span>Not sure about this text.</span>
-                <button id="try-read-with-ai-btn" class="link-btn" type="button">Try Read with AI.</button>
+                <button id="try-read-with-ai-btn" class="action-btn recommended try-read-with-ai-btn" type="button">Try Read with AI</button>
               </div>
             </div>
           </div>
@@ -450,6 +456,9 @@ class DrawSearchOverlay {
     ) as HTMLDivElement | null;
     this.classifierHintEl = shadow.getElementById(
       'classifier-hint',
+    ) as HTMLDivElement | null;
+    this.smallSelectionHintEl = shadow.getElementById(
+      'small-selection-hint',
     ) as HTMLDivElement | null;
     this.lowConfHintEl = shadow.getElementById(
       'ocr-low-conf-hint',
@@ -742,6 +751,7 @@ class DrawSearchOverlay {
     this.ocrStatusText = null;
     this.ocrTimingText = null;
     this.classifierHintEl = null;
+    this.smallSelectionHintEl = null;
     this.lowConfHintEl = null;
     this.tryReadWithAiBtn = null;
     this.backToImageBtn = null;
@@ -1156,15 +1166,19 @@ class DrawSearchOverlay {
     }
 
     if (this.ocrStatusText && !this.isOcrRunning) {
-      const selectedCount =
-        this.wordSelection && this.wordSelection.end >= this.wordSelection.start
-          ? this.wordSelection.end - this.wordSelection.start + 1
-          : 0;
-      const total = this.ocrIndexedWords.length;
-      this.ocrStatusText.textContent =
-        selectedCount === total
-          ? `Found ${total} word${total === 1 ? '' : 's'}`
-          : `Selected ${selectedCount} of ${total} words`;
+      if (this.isLowQualityOcr) {
+        this.ocrStatusText.textContent = 'Text not reliable';
+      } else {
+        const selectedCount =
+          this.wordSelection && this.wordSelection.end >= this.wordSelection.start
+            ? this.wordSelection.end - this.wordSelection.start + 1
+            : 0;
+        const total = this.ocrIndexedWords.length;
+        this.ocrStatusText.textContent =
+          selectedCount === total
+            ? `Found ${total} word${total === 1 ? '' : 's'}`
+            : `Selected ${selectedCount} of ${total} words`;
+      }
     }
   }
 
@@ -1178,7 +1192,9 @@ class DrawSearchOverlay {
   private resetOcrState(): void {
     this.activeOcrSessionId++;
     this.isOcrRunning = false;
+    this.isLowQualityOcr = false;
     this.clearWordSelectionState();
+    this.copyBtn?.classList.add('primary');
     this.isCodeDetected = false;
     this.rawOcrText = '';
     this.latestCleanResult = null;
@@ -1237,6 +1253,10 @@ class DrawSearchOverlay {
     if (this.classifierHintEl) {
       this.classifierHintEl.textContent = '';
       this.classifierHintEl.classList.add('hidden');
+    }
+    if (this.smallSelectionHintEl) {
+      this.smallSelectionHintEl.textContent = '';
+      this.smallSelectionHintEl.classList.add('hidden');
     }
     this.selectTextBtn?.classList.remove('recommended');
     this.selectTextBtn?.classList.add('primary');
@@ -1761,6 +1781,25 @@ class DrawSearchOverlay {
     });
   }
 
+  private updateSmallSelectionHint(): void {
+    if (!this.smallSelectionHintEl) {
+      return;
+    }
+    const { width, height } = this.selectionState.cssBoundingBox;
+    const isSmall =
+      this.panelMode === 'image' &&
+      this.selectionState.active &&
+      width < SMALL_SELECTION_MIN_WIDTH_PX &&
+      height < SMALL_SELECTION_MIN_HEIGHT_PX;
+    if (isSmall) {
+      this.smallSelectionHintEl.textContent = SMALL_SELECTION_HINT_TEXT;
+      this.smallSelectionHintEl.classList.remove('hidden');
+    } else {
+      this.smallSelectionHintEl.textContent = '';
+      this.smallSelectionHintEl.classList.add('hidden');
+    }
+  }
+
   private scheduleQrDetection(crop: RgbaImage): void {
     const sessionId = ++this.activeQrSessionId;
     const runScan = (): void => {
@@ -1836,6 +1875,7 @@ class DrawSearchOverlay {
       this.applyClassifierUi(rawCrop);
       this.scheduleQrDetection(rawCrop);
     }
+    this.updateSmallSelectionHint();
 
     this.applyPanelVisibility();
     this.setDisclosureDestination(this.defaultAiDestination);
@@ -2070,7 +2110,8 @@ class DrawSearchOverlay {
       );
 
       const ocrScale = bestCandidate.scale;
-      const mappedWords: OcrWord[] = bestResponse.words.map((w) => ({
+      const reliableWords = filterReliableOcrWords(bestResponse.words);
+      const mappedWords: OcrWord[] = reliableWords.map((w) => ({
         text: w.text,
         confidence: w.confidence,
         bbox: {
@@ -2093,7 +2134,7 @@ class DrawSearchOverlay {
               this.wordSelection,
               this.ocrCssSpaceWidth,
             )
-          : reconstructVisualLayout(mappedWords).trim();
+          : '';
 
       this.rawOcrText = rawText;
       this.extractedTextArea.disabled = false;
@@ -2102,9 +2143,17 @@ class DrawSearchOverlay {
         this.ocrTimingText.textContent = `${totalElapsedMs}ms (${bestCandidate.id})`;
       }
 
+      const isLowQuality =
+        isLowConfidenceOcrResult(bestScore) ||
+        this.ocrIndexedWords.length === 0 ||
+        rawText.length === 0;
+      this.isLowQualityOcr = isLowQuality;
+
       if (this.lowConfHintEl) {
-        const showHint = isLowConfidenceOcrResult(bestScore);
-        this.lowConfHintEl.classList.toggle('hidden', !showHint);
+        this.lowConfHintEl.classList.toggle('hidden', !isLowQuality);
+      }
+      if (this.copyBtn) {
+        this.copyBtn.classList.toggle('primary', !isLowQuality);
       }
 
       if (rawText.length > 0) {
@@ -2127,7 +2176,9 @@ class DrawSearchOverlay {
         this.refreshErrorIndicator();
 
         if (this.ocrStatusText) {
-          this.ocrStatusText.textContent = `Found ${this.ocrIndexedWords.length} word${this.ocrIndexedWords.length === 1 ? '' : 's'}`;
+          this.ocrStatusText.textContent = isLowQuality
+            ? 'Text not reliable'
+            : `Found ${this.ocrIndexedWords.length} word${this.ocrIndexedWords.length === 1 ? '' : 's'}`;
         }
         this.applyPanelVisibility();
         this.syncPanelWithWordSelection();
@@ -2139,9 +2190,9 @@ class DrawSearchOverlay {
         this.isCodeDetected = false;
         this.extractedTextArea.value = '';
         if (this.ocrStatusText) {
-          this.ocrStatusText.textContent = 'No text found';
+          this.ocrStatusText.textContent = 'Text not reliable';
         }
-        this.extractedTextArea.placeholder = 'No text detected in selection';
+        this.extractedTextArea.placeholder = 'No reliable text found';
         this.applyPanelVisibility();
       }
     } catch (err) {
@@ -2531,6 +2582,7 @@ class DrawSearchOverlay {
 
     if (this.panelMode === 'image') {
       this.clearQrDetection();
+      this.updateSmallSelectionHint();
       if (this.ocrTimingText) {
         const { physicalBoundingBox } = this.selectionState;
         this.ocrTimingText.textContent = `${Math.round(physicalBoundingBox.width)} × ${Math.round(physicalBoundingBox.height)} px`;

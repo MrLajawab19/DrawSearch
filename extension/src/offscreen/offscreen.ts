@@ -9,6 +9,8 @@ let initErrorReason: string | null = null;
 let initPromise: Promise<boolean> | null = null;
 let currentWorkerPsm: 3 | 11 = 3;
 
+const DEFAULT_USER_DEFINED_DPI = '300';
+
 async function attemptCreateWorker(): Promise<Worker> {
   const workerPath = chrome.runtime.getURL('ocr/worker.min.js');
   const corePath = chrome.runtime.getURL('ocr');
@@ -49,6 +51,10 @@ async function attemptCreateWorker(): Promise<Worker> {
     initFailurePromise,
   ]);
   rejectInit = null;
+
+  await worker.setParameters({
+    user_defined_dpi: DEFAULT_USER_DEFINED_DPI,
+  });
 
   return worker;
 }
@@ -151,6 +157,7 @@ async function runOcr(
     if (psm !== currentWorkerPsm) {
       await ocrWorker.setParameters({
         tessedit_pageseg_mode: psm === 11 ? PSM.SPARSE_TEXT : PSM.AUTO,
+        user_defined_dpi: DEFAULT_USER_DEFINED_DPI,
       });
       currentWorkerPsm = psm;
     }

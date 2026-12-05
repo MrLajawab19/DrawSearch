@@ -19,12 +19,15 @@ const TIME_BUDGET_MS = 4000;
 
 function parseArgs(argv) {
   let langDir = process.env.EVAL_TESSDATA_DIR || DEFAULT_TESSDATA_DIR;
+  let dpi = process.env.EVAL_USER_DEFINED_DPI || '300';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--lang-dir' && argv[i + 1]) {
       langDir = path.resolve(argv[++i]);
+    } else if (argv[i] === '--dpi' && argv[i + 1]) {
+      dpi = argv[++i];
     }
   }
-  return { langDir };
+  return { langDir, dpi };
 }
 
 function normalizeText(text) {
@@ -79,9 +82,13 @@ function formatPct(cer) {
 
 async function recognizeWithPsm(worker, state, buffer, psm) {
   if (state.currentPsm !== psm) {
-    await worker.setParameters({
+    const params = {
       tessedit_pageseg_mode: psm === 11 ? PSM.SPARSE_TEXT : PSM.AUTO,
-    });
+    };
+    if (state.dpi && state.dpi !== 'none') {
+      params.user_defined_dpi = String(state.dpi);
+    }
+    await worker.setParameters(params);
     state.currentPsm = psm;
   }
   const result = await worker.recognize(buffer);
@@ -155,7 +162,7 @@ async function runNewPipeline(worker, state, rgba) {
 }
 
 async function main() {
-  const { langDir } = parseArgs(process.argv.slice(2));
+  const { langDir, dpi } = parseArgs(process.argv.slice(2));
   const modelPath = path.join(langDir, 'eng.traineddata');
 
   if (!fs.existsSync(IMAGES_DIR)) {
@@ -193,7 +200,7 @@ async function main() {
 
   const modelBytes = fs.statSync(modelPath).size;
   console.log(
-    `[eval:ocr] Using traineddata: ${modelPath} (${(modelBytes / (1024 * 1024)).toFixed(2)} MiB)`,
+    `[eval:ocr] Using traineddata: ${modelPath} (${(modelBytes / (1024 * 1024)).toFixed(2)} MiB), user_defined_dpi=${dpi}`,
   );
 
   let worker = null;
@@ -203,6 +210,9 @@ async function main() {
       gzip: false,
       cacheMethod: 'none',
     });
+    if (dpi && dpi !== 'none') {
+      await worker.setParameters({ user_defined_dpi: String(dpi) });
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.log(
@@ -211,7 +221,7 @@ async function main() {
     return;
   }
 
-  const state = { currentPsm: 3 };
+  const state = { currentPsm: 3, dpi };
   const rows = [];
 
   try {

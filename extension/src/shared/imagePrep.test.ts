@@ -6,6 +6,7 @@ import {
   computeMeanWordConfidence,
   computeOutsideWordBoxEdgeRatio,
   estimateTextHeight,
+  filterReliableOcrWords,
   getFallbackOcrOptions,
   invertImage,
   isDarkBackground,
@@ -265,5 +266,30 @@ describe('imagePrep: edge coverage trigger & OCR candidate scoring', () => {
     expect(fullRead.score).toBeGreaterThan(partialHighConf.score);
     expect(isLowConfidenceOcrResult(partialHighConf)).toBe(true);
     expect(isLowConfidenceOcrResult(fullRead)).toBe(false);
+  });
+
+  it('filters garbage tokens and stylized-thumbnail noise so only real words survive', () => {
+    const thumbnailNoise = [
+      { text: '“-', confidence: 40 },
+      { text: '2', confidence: 65 },
+      { text: 'A', confidence: 68 },
+      { text: '~', confidence: 30 },
+      { text: 'TEER', confidence: 78 },
+    ];
+    expect(filterReliableOcrWords(thumbnailNoise).map((w) => w.text)).toEqual([
+      'TEER',
+    ]);
+
+    const cleanProse = [
+      { text: 'A', confidence: 92 },
+      { text: 'quick', confidence: 94 },
+      { text: 'fox', confidence: 91 },
+      { text: '!', confidence: 70 },
+    ];
+    expect(filterReliableOcrWords(cleanProse).map((w) => w.text)).toEqual([
+      'A',
+      'quick',
+      'fox',
+    ]);
   });
 });

@@ -606,18 +606,34 @@ kbd {
   display: none;
 }
 
+.small-selection-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.3;
+}
+
+.small-selection-hint.hidden {
+  display: none;
+}
+
 .ocr-low-conf-hint {
-  margin-top: 3px;
+  margin-top: 4px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
+  gap: 8px;
+  font-size: 11.5px;
   color: #fbbf24;
 }
 
 .ocr-low-conf-hint.hidden {
   display: none;
+}
+
+.try-read-with-ai-btn {
+  padding: 4px 10px;
+  font-size: 11.5px;
 }
 
 .action-btn.recommended {
