@@ -14,11 +14,11 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 
 ### How it works: Draw, Pick, Act
 1. **Draw:** Click the DrawSearch toolbar icon or press `Alt+Shift+S` (customizable at `chrome://extensions/shortcuts` or via the DrawSearch **Settings** page at right-click toolbar icon -> **Options**) to freeze the current tab and draw a freehand loop or `Shift`-drag — on release it snaps cleanly to an axis-aligned rectangle.
-2. **Pick (Image Mode First, Lazy OCR):** Every selection opens immediately in **Image mode** with a thumbnail preview and one-click actions (**Select text**, **Ask ChatGPT**, **Ask Claude**, and **Search Google**) — zero OCR delay unless you need text. Clicking **Select text** runs bundled offline Tesseract OCR on the rectangle, cleans up code formatting when confident, and highlights stack traces with **Explain error**.
+2. **Pick (Image Mode First, Lazy OCR):** Every selection opens immediately in **Image mode** with a thumbnail preview, a local on-device hint (text vs. image), local offline QR code detection (showing the full URL with **Copy** or **Open** on explicit click), and one-click actions (**Select text**, **Ask ChatGPT**, **Ask Claude**, and **Search Google**) — zero OCR delay unless you need text. Clicking **Select text** prepares the crop locally and runs bundled offline Tesseract OCR on the rectangle, cleans up code formatting when confident, and highlights stack traces with **Explain error**.
 3. **Act:** In Image mode, DrawSearch puts the cropped PNG on your clipboard and opens Claude, ChatGPT, or Google Lens so you can paste directly with `Ctrl+V` (with any optional question carried cleanly). In Text mode, copy text, copy fenced Markdown, search Google for the text, or send text + your question to Claude or ChatGPT.
 
 ### Private by design
-- **100% offline lazy OCR:** Tesseract WebAssembly and English traineddata are bundled inside the extension and only run when you click **Select text**.
+- **100% offline lazy OCR & local analysis:** Selection-type hints, QR code decoding, image contrast/scaling preparation, Tesseract WebAssembly, and English traineddata are all bundled inside the extension and run locally on-device — OCR only runs when you click **Select text**.
 - **No background capture or content storage:** Captures stay strictly in memory while the overlay is open and are cleared as soon as you press `Esc` or close the overlay. Only your default AI preference (Claude or ChatGPT) is saved in `chrome.storage.sync`.
 - **Zero tracking or analytics:** Nothing leaves your device unless you explicitly click an outbound button in Image mode or Text mode (and in Image mode, DrawSearch only copies the image to your local clipboard for manual paste).
 

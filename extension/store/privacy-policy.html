@@ -88,7 +88,7 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 0.10.1 &middot; Last updated: 2026-12-05</p>
+    <p class="meta">Version 0.10.5 &middot; Last updated: 2026-12-05</p>
 
     <p>
       DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
@@ -101,8 +101,9 @@
       <li>
         <strong>No automatic network requests:</strong> When you start a capture or draw around part of a tab,
         DrawSearch takes a visible-tab screenshot only in temporary browser memory, snaps your selection to a
-        rectangle, opens Image mode without running OCR or touching the network, and releases everything from
-        memory when you press <code>Esc</code> or close the overlay.
+        rectangle, opens Image mode without running OCR or touching the network, performs selection-type hinting
+        and QR code decoding strictly locally in memory, and releases everything from memory when you press
+        <code>Esc</code> or close the overlay.
       </li>
       <li>
         <strong>Lazy on-device text recognition:</strong> Optical Character Recognition (OCR) runs only after
@@ -123,6 +124,11 @@
       in Image mode or Text mode:
     </p>
     <ul>
+      <li>
+        <strong>Image mode &mdash; QR code detection (strictly local):</strong> If a QR code is detected inside
+        your selection, DrawSearch decodes it locally on-device, displays the full text or <code>http:</code>/<code>https:</code>
+        URL so you can inspect it first, and only copies it or opens the link if you explicitly click <strong>Copy</strong> or <strong>Open</strong>.
+      </li>
       <li>
         <strong>Image mode &mdash; Ask Claude / Ask ChatGPT / Search Google:</strong> Places the cropped selection
         PNG on your local clipboard and opens <code>https://claude.ai/new</code>, <code>https://chatgpt.com/</code>,

@@ -49,6 +49,12 @@ import {
   type HandleId,
 } from '../shared/selectionAdjust';
 import {
+  CLASSIFIER_HINT_IMAGE,
+  CLASSIFIER_HINT_MIXED,
+  CLASSIFIER_HINT_TEXT,
+  CLASSIFIER_RECOMMENDED_BG,
+  CLASSIFIER_RECOMMENDED_BORDER,
+  CLASSIFIER_RECOMMENDED_GLOW,
   HANDLE_HIT_SIZE_PX,
   HANDLE_VISUAL_SIZE_PX,
   LIVE_BBOX_DASH_PATTERN,
@@ -76,6 +82,14 @@ import {
   STROKE_TAIL_COLOR_RGB,
   STROKE_TAIL_WIDTH_PX,
 } from '../shared/selectionStyle';
+import {
+  computeMeanWordConfidence,
+  getFallbackOcrOptions,
+  prepareForOcr,
+  type RgbaImage,
+} from '../shared/imagePrep';
+import { classifySelection } from '../shared/selectionClassifier';
+import { detectQrInImage, isSafeQrOpenUrl } from '../shared/qrDetect';
 import { loadDefaultAiDestination } from '../shared/settings';
 import overlayCss from './overlay.css?inline';
 
@@ -103,10 +117,15 @@ class DrawSearchOverlay {
   private cropPreviewCanvas: HTMLCanvasElement | null = null;
   private ocrStatusText: HTMLDivElement | null = null;
   private ocrTimingText: HTMLDivElement | null = null;
+  private classifierHintEl: HTMLDivElement | null = null;
   private backToImageBtn: HTMLButtonElement | null = null;
   private pasteNoticeEl: HTMLDivElement | null = null;
   private pasteNoticeTextEl: HTMLSpanElement | null = null;
   private turnOnAutoAttachBtn: HTMLButtonElement | null = null;
+  private qrBannerEl: HTMLDivElement | null = null;
+  private qrTextEl: HTMLDivElement | null = null;
+  private qrCopyBtn: HTMLButtonElement | null = null;
+  private qrOpenBtn: HTMLButtonElement | null = null;
   private codeControlsRow: HTMLDivElement | null = null;
   private codeBadgeEl: HTMLSpanElement | null = null;
   private codeChangesEl: HTMLSpanElement | null = null;
@@ -140,6 +159,12 @@ class DrawSearchOverlay {
   private ocrReadjustTimer: number | null = null;
   private animFrameId: number | null = null;
   private activeOcrSessionId = 0;
+  private activeQrSessionId = 0;
+  private activeQrIdleId: number | null = null;
+  private activeQrTimeoutId: number | null = null;
+  private qrCopyFeedbackTimer: number | null = null;
+  private detectedQrText = '';
+  private qrIsSafeHttpUrl = false;
   private scheduledCloseTimer: number | null = null;
 
   private panelMode: PanelMode = 'idle';
@@ -215,6 +240,7 @@ class DrawSearchOverlay {
             <div class="status-group">
               <div id="ocr-status-text" class="status-text">Selection ready</div>
               <div id="ocr-timing-text" class="timing-text"></div>
+              <div id="classifier-hint" class="classifier-hint hidden"></div>
             </div>
           </div>
           <button id="back-to-image-btn" class="link-btn back-link-btn hidden" type="button">Back to image</button>
@@ -222,6 +248,16 @@ class DrawSearchOverlay {
         <div id="paste-notice" class="paste-notice hidden" role="status">
           <span id="paste-notice-text"></span>
           <button id="turn-on-auto-attach-btn" class="link-btn auto-attach-link hidden" type="button">Turn on auto-attach</button>
+        </div>
+        <div id="qr-banner" class="qr-banner hidden" role="region" aria-label="QR code detected">
+          <div class="qr-banner-top">
+            <span class="qr-badge">QR code</span>
+            <div class="qr-actions">
+              <button id="qr-copy-btn" class="qr-btn" type="button">Copy</button>
+              <button id="qr-open-btn" class="qr-btn qr-open-btn hidden" type="button">Open</button>
+            </div>
+          </div>
+          <div id="qr-text" class="qr-text"></div>
         </div>
         <div id="code-controls-row" class="code-controls-row hidden">
           <div class="code-meta-left">
@@ -306,6 +342,9 @@ class DrawSearchOverlay {
     this.ocrTimingText = shadow.getElementById(
       'ocr-timing-text',
     ) as HTMLDivElement | null;
+    this.classifierHintEl = shadow.getElementById(
+      'classifier-hint',
+    ) as HTMLDivElement | null;
     this.backToImageBtn = shadow.getElementById(
       'back-to-image-btn',
     ) as HTMLButtonElement | null;
@@ -317,6 +356,18 @@ class DrawSearchOverlay {
     ) as HTMLSpanElement | null;
     this.turnOnAutoAttachBtn = shadow.getElementById(
       'turn-on-auto-attach-btn',
+    ) as HTMLButtonElement | null;
+    this.qrBannerEl = shadow.getElementById(
+      'qr-banner',
+    ) as HTMLDivElement | null;
+    this.qrTextEl = shadow.getElementById(
+      'qr-text',
+    ) as HTMLDivElement | null;
+    this.qrCopyBtn = shadow.getElementById(
+      'qr-copy-btn',
+    ) as HTMLButtonElement | null;
+    this.qrOpenBtn = shadow.getElementById(
+      'qr-open-btn',
     ) as HTMLButtonElement | null;
     this.codeControlsRow = shadow.getElementById(
       'code-controls-row',
@@ -420,6 +471,9 @@ class DrawSearchOverlay {
     root.style.setProperty('--ds-reveal-ms', `${RECT_REVEAL_DURATION_MS}ms`);
     root.style.setProperty('--ds-handle-size', `${HANDLE_VISUAL_SIZE_PX}px`);
     root.style.setProperty('--ds-handle-hit', `${HANDLE_HIT_SIZE_PX}px`);
+    root.style.setProperty('--ds-rec-bg', CLASSIFIER_RECOMMENDED_BG);
+    root.style.setProperty('--ds-rec-border', CLASSIFIER_RECOMMENDED_BORDER);
+    root.style.setProperty('--ds-rec-glow', CLASSIFIER_RECOMMENDED_GLOW);
   }
 
   private createHeadGlowSprite(): HTMLCanvasElement | null {
@@ -556,10 +610,15 @@ class DrawSearchOverlay {
     this.cropPreviewCanvas = null;
     this.ocrStatusText = null;
     this.ocrTimingText = null;
+    this.classifierHintEl = null;
     this.backToImageBtn = null;
     this.pasteNoticeEl = null;
     this.pasteNoticeTextEl = null;
     this.turnOnAutoAttachBtn = null;
+    this.qrBannerEl = null;
+    this.qrTextEl = null;
+    this.qrCopyBtn = null;
+    this.qrOpenBtn = null;
     this.codeControlsRow = null;
     this.codeBadgeEl = null;
     this.codeChangesEl = null;
@@ -678,9 +737,52 @@ class DrawSearchOverlay {
     }
   }
 
+  private clearQrDetection(): void {
+    this.activeQrSessionId++;
+    if (this.activeQrIdleId !== null && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(this.activeQrIdleId);
+      this.activeQrIdleId = null;
+    }
+    if (this.activeQrTimeoutId !== null) {
+      window.clearTimeout(this.activeQrTimeoutId);
+      this.activeQrTimeoutId = null;
+    }
+    if (this.qrCopyFeedbackTimer !== null) {
+      window.clearTimeout(this.qrCopyFeedbackTimer);
+      this.qrCopyFeedbackTimer = null;
+    }
+    this.detectedQrText = '';
+    this.qrIsSafeHttpUrl = false;
+    if (this.qrBannerEl) {
+      this.qrBannerEl.classList.add('hidden');
+    }
+    if (this.qrTextEl) {
+      this.qrTextEl.textContent = '';
+    }
+    if (this.qrCopyBtn) {
+      this.qrCopyBtn.textContent = 'Copy';
+    }
+    if (this.qrOpenBtn) {
+      this.qrOpenBtn.classList.add('hidden');
+    }
+  }
+
+  private clearClassifierHint(): void {
+    if (this.classifierHintEl) {
+      this.classifierHintEl.textContent = '';
+      this.classifierHintEl.classList.add('hidden');
+    }
+    this.selectTextBtn?.classList.remove('recommended');
+    this.selectTextBtn?.classList.add('primary');
+    this.chatgptBtn?.classList.remove('recommended');
+    this.claudeBtn?.classList.remove('recommended');
+  }
+
   private clearSelection(): void {
     this.clearScheduledClose();
     this.clearReadjustOcrTimer();
+    this.clearQrDetection();
+    this.clearClassifierHint();
     this.panelMode = 'idle';
     this.selectionState = this.createEmptySelection();
     this.resetOcrState();
@@ -1106,12 +1208,145 @@ class DrawSearchOverlay {
     }
   }
 
+  private extractRawCropRgba(): RgbaImage | null {
+    if (!this.captureImage || !this.selectionState.active || this.captureImage.naturalWidth <= 0) {
+      return null;
+    }
+    const { physicalBoundingBox } = this.selectionState;
+    const cropWidth = Math.max(1, Math.round(physicalBoundingBox.width));
+    const cropHeight = Math.max(1, Math.round(physicalBoundingBox.height));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cropWidth;
+    canvas.height = cropHeight;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return null;
+    }
+
+    ctx.drawImage(
+      this.captureImage,
+      physicalBoundingBox.x,
+      physicalBoundingBox.y,
+      cropWidth,
+      cropHeight,
+      0,
+      0,
+      cropWidth,
+      cropHeight,
+    );
+    const imgData = ctx.getImageData(0, 0, cropWidth, cropHeight);
+    canvas.width = 0;
+    canvas.height = 0;
+    return {
+      data: imgData.data,
+      width: cropWidth,
+      height: cropHeight,
+    };
+  }
+
+  private encodeRgbaToPngDataUrl(image: RgbaImage): string {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
+      throw new Error('Failed to create offscreen crop canvas context.');
+    }
+    const copy = new Uint8ClampedArray(image.data);
+    ctx.putImageData(new ImageData(copy, image.width, image.height), 0, 0);
+    const url = canvas.toDataURL('image/png');
+    canvas.width = 0;
+    canvas.height = 0;
+    return url;
+  }
+
+  private applyClassifierUi(crop: RgbaImage): void {
+    const result = classifySelection(crop);
+
+    if (this.classifierHintEl) {
+      this.classifierHintEl.textContent =
+        result.kind === 'text'
+          ? CLASSIFIER_HINT_TEXT
+          : result.kind === 'photo'
+            ? CLASSIFIER_HINT_IMAGE
+            : CLASSIFIER_HINT_MIXED;
+      this.classifierHintEl.classList.remove('hidden');
+    }
+
+    this.selectTextBtn?.classList.toggle('recommended', result.kind === 'text');
+    this.selectTextBtn?.classList.toggle('primary', result.kind !== 'photo');
+    this.chatgptBtn?.classList.toggle('recommended', result.kind === 'photo');
+    this.claudeBtn?.classList.toggle('recommended', result.kind === 'photo');
+
+    console.debug('[DrawSearch][classifier]', {
+      kind: result.kind,
+      edgeDensity: Math.round(result.edgeDensity * 1000) / 1000,
+      smallComponents: result.smallComponentCount,
+      colorVariety: Math.round(result.colorVariety * 1000) / 1000,
+    });
+  }
+
+  private scheduleQrDetection(crop: RgbaImage): void {
+    const sessionId = ++this.activeQrSessionId;
+    const runScan = (): void => {
+      this.activeQrIdleId = null;
+      this.activeQrTimeoutId = null;
+      if (
+        sessionId !== this.activeQrSessionId ||
+        !this.selectionState.active ||
+        this.panelMode !== 'image'
+      ) {
+        return;
+      }
+
+      const result = detectQrInImage(crop);
+      if (
+        sessionId !== this.activeQrSessionId ||
+        !this.selectionState.active ||
+        this.panelMode !== 'image'
+      ) {
+        return;
+      }
+
+      if (!result.found) {
+        return;
+      }
+
+      this.detectedQrText = result.text;
+      this.qrIsSafeHttpUrl = result.isHttpUrl;
+      if (this.qrTextEl) {
+        this.qrTextEl.textContent = result.text;
+      }
+      if (this.qrCopyBtn) {
+        this.qrCopyBtn.textContent = 'Copy';
+      }
+      if (this.qrOpenBtn) {
+        this.qrOpenBtn.classList.toggle('hidden', !result.isHttpUrl);
+      }
+      this.qrBannerEl?.classList.remove('hidden');
+      this.positionResultPanel(this.selectionState.cssBoundingBox);
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+      this.activeQrIdleId = window.requestIdleCallback(runScan, { timeout: 600 });
+    } else {
+      this.activeQrTimeoutId = window.setTimeout(runScan, 0);
+    }
+  }
+
   private enterImageMode(): void {
     if (!this.selectionState.active) {
       return;
     }
 
     this.clearScheduledClose();
+    this.clearQrDetection();
+    this.clearClassifierHint();
     this.resetOcrState();
     this.panelMode = 'image';
     this.hidePasteNotice();
@@ -1125,6 +1360,13 @@ class DrawSearchOverlay {
     }
 
     this.renderCropThumbnail();
+
+    const rawCrop = this.extractRawCropRgba();
+    if (rawCrop) {
+      this.applyClassifierUi(rawCrop);
+      this.scheduleQrDetection(rawCrop);
+    }
+
     this.applyPanelVisibility();
     this.setDisclosureDestination(this.defaultAiDestination);
     this.positionResultPanel(this.selectionState.cssBoundingBox);
@@ -1151,6 +1393,8 @@ class DrawSearchOverlay {
     const preserveExistingText = Boolean(options.preserveExistingText);
     this.clearScheduledClose();
     this.clearReadjustOcrTimer();
+    this.clearQrDetection();
+    this.clearClassifierHint();
     this.hidePasteNotice();
     this.panelMode = 'text';
     this.isOcrRunning = true;
@@ -1195,64 +1439,20 @@ class DrawSearchOverlay {
     this.positionResultPanel(cssBoundingBox);
 
     try {
-      const cropWidth = Math.max(1, Math.round(physicalBoundingBox.width));
-      const cropHeight = Math.max(1, Math.round(physicalBoundingBox.height));
-
-      let ocrScale = 1;
-      if (cropHeight < 35 || cropWidth < 50) {
-        ocrScale = 3;
-      } else if (cropHeight < 70) {
-        ocrScale = 2;
+      const rawCrop = this.extractRawCropRgba();
+      if (!rawCrop) {
+        throw new Error('Failed to capture raw selection pixels for OCR.');
       }
 
-      const canvasW = cropWidth * ocrScale;
-      const canvasH = cropHeight * ocrScale;
-
-      const cropCanvas = document.createElement('canvas');
-      cropCanvas.width = canvasW;
-      cropCanvas.height = canvasH;
-      const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
-      if (!cropCtx) {
-        throw new Error('Failed to create offscreen crop canvas context.');
-      }
-
-      cropCtx.imageSmoothingEnabled = true;
-      cropCtx.imageSmoothingQuality = 'high';
-      cropCtx.drawImage(
-        this.captureImage,
-        physicalBoundingBox.x,
-        physicalBoundingBox.y,
-        cropWidth,
-        cropHeight,
-        0,
-        0,
-        canvasW,
-        canvasH,
-      );
-
-      const imgData = cropCtx.getImageData(0, 0, canvasW, canvasH);
-      const data = imgData.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const gray = Math.round(
-          0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2],
-        );
-        data[i] = gray;
-        data[i + 1] = gray;
-        data[i + 2] = gray;
-      }
-      cropCtx.putImageData(imgData, 0, 0);
-
-      const cropDataUrl = cropCanvas.toDataURL('image/png');
-      cropCanvas.width = 0;
-      cropCanvas.height = 0;
-
-      const response = await chrome.runtime.sendMessage<
+      const pass1Prep = prepareForOcr(rawCrop);
+      const pass1DataUrl = this.encodeRgbaToPngDataUrl(pass1Prep.image);
+      const response1 = await chrome.runtime.sendMessage<
         ExtensionMessage,
         OcrMessageResponse
       >({
         target: 'background',
         type: 'DRAWSEARCH_OCR_REQUEST',
-        cropDataUrl,
+        cropDataUrl: pass1DataUrl,
       });
 
       if (
@@ -1263,11 +1463,73 @@ class DrawSearchOverlay {
         return;
       }
 
+      const pass1MeanConf =
+        response1 && response1.ok ? computeMeanWordConfidence(response1.words) : 0;
+      console.debug('[DrawSearch][ocr] pass 1:', {
+        steps: pass1Prep.steps,
+        estimatedTextHeight: Math.round(pass1Prep.estimatedTextHeight * 10) / 10,
+        scale: pass1Prep.scale,
+        isDark: pass1Prep.isDark,
+        ok: Boolean(response1?.ok),
+        words: response1?.ok ? response1.words.length : 0,
+        meanConfidence: Math.round(pass1MeanConf * 10) / 10,
+        durationMs: response1?.ok ? response1.durationMs : 0,
+      });
+
+      let chosenPrep = pass1Prep;
+      let chosenResponse = response1;
+      let chosenPassLabel = 'pass 1';
+
+      if (!response1 || !response1.ok || pass1MeanConf < 60) {
+        const fallbackOptions = getFallbackOcrOptions(pass1Prep);
+        const pass2Prep = prepareForOcr(rawCrop, fallbackOptions);
+        const pass2DataUrl = this.encodeRgbaToPngDataUrl(pass2Prep.image);
+        const response2 = await chrome.runtime.sendMessage<
+          ExtensionMessage,
+          OcrMessageResponse
+        >({
+          target: 'background',
+          type: 'DRAWSEARCH_OCR_REQUEST',
+          cropDataUrl: pass2DataUrl,
+        });
+
+        if (
+          sessionId !== this.activeOcrSessionId ||
+          !this.selectionState.active ||
+          this.panelMode !== 'text'
+        ) {
+          return;
+        }
+
+        const pass2MeanConf =
+          response2 && response2.ok ? computeMeanWordConfidence(response2.words) : 0;
+        console.debug('[DrawSearch][ocr] pass 2 fallback:', {
+          steps: pass2Prep.steps,
+          scale: pass2Prep.scale,
+          ok: Boolean(response2?.ok),
+          words: response2?.ok ? response2.words.length : 0,
+          meanConfidence: Math.round(pass2MeanConf * 10) / 10,
+          durationMs: response2?.ok ? response2.durationMs : 0,
+        });
+
+        const shouldUsePass2 =
+          Boolean(response2 && response2.ok) &&
+          (!response1 ||
+            !response1.ok ||
+            (response2.ok && response2.words.length > 0 && pass2MeanConf > pass1MeanConf));
+
+        if (shouldUsePass2) {
+          chosenPrep = pass2Prep;
+          chosenResponse = response2;
+          chosenPassLabel = 'pass 2';
+        }
+      }
+
       this.isOcrRunning = false;
 
-      if (!response || !response.ok) {
-        const reason = response?.error || 'Unknown OCR failure';
-        if (response?.initFailed) {
+      if (!chosenResponse || !chosenResponse.ok) {
+        const reason = chosenResponse?.error || 'Unknown OCR failure';
+        if (chosenResponse?.initFailed) {
           if (this.ocrStatusText) {
             this.ocrStatusText.textContent = 'OCR engine failed to start';
           }
@@ -1289,9 +1551,13 @@ class DrawSearchOverlay {
         return;
       }
 
-      console.debug(`[DrawSearch] OCR completed in ${response.durationMs}ms`);
+      const chosenConfidence = computeMeanWordConfidence(chosenResponse.words);
+      console.debug(
+        `[DrawSearch][ocr] selected ${chosenPassLabel} (${chosenResponse.durationMs}ms, meanConf=${Math.round(chosenConfidence * 10) / 10}, steps=${chosenPrep.steps.join('>')})`,
+      );
 
-      const mappedWords: OcrWord[] = response.words.map((w) => ({
+      const ocrScale = chosenPrep.scale;
+      const mappedWords: OcrWord[] = chosenResponse.words.map((w) => ({
         text: w.text,
         confidence: w.confidence,
         bbox: {
@@ -1308,7 +1574,7 @@ class DrawSearchOverlay {
       this.extractedTextArea.disabled = false;
 
       if (this.ocrTimingText) {
-        this.ocrTimingText.textContent = `${response.durationMs}ms`;
+        this.ocrTimingText.textContent = `${chosenResponse.durationMs}ms`;
       }
 
       if (rawText.length > 0) {
@@ -1718,9 +1984,19 @@ class DrawSearchOverlay {
     this.renderFinalSelection(false);
     this.positionResultPanel(nextCssBox);
 
-    if (this.panelMode === 'image' && this.ocrTimingText) {
-      const { physicalBoundingBox } = this.selectionState;
-      this.ocrTimingText.textContent = `${Math.round(physicalBoundingBox.width)} × ${Math.round(physicalBoundingBox.height)} px`;
+    if (this.panelMode === 'image') {
+      this.clearQrDetection();
+      if (this.ocrTimingText) {
+        const { physicalBoundingBox } = this.selectionState;
+        this.ocrTimingText.textContent = `${Math.round(physicalBoundingBox.width)} × ${Math.round(physicalBoundingBox.height)} px`;
+      }
+      if (isFinalRelease) {
+        const rawCrop = this.extractRawCropRgba();
+        if (rawCrop) {
+          this.applyClassifierUi(rawCrop);
+          this.scheduleQrDetection(rawCrop);
+        }
+      }
     }
 
     const now = performance.now();
@@ -2073,6 +2349,47 @@ class DrawSearchOverlay {
     event.stopPropagation();
   };
 
+  private onQrCopyClick = (): void => {
+    if (!this.detectedQrText) {
+      return;
+    }
+    void this.writePlainTextToClipboard(this.detectedQrText).then((copied) => {
+      if (!copied || !this.qrCopyBtn) {
+        return;
+      }
+      this.qrCopyBtn.textContent = 'Copied!';
+      if (this.qrCopyFeedbackTimer !== null) {
+        window.clearTimeout(this.qrCopyFeedbackTimer);
+      }
+      this.qrCopyFeedbackTimer = window.setTimeout(() => {
+        this.qrCopyFeedbackTimer = null;
+        if (this.qrCopyBtn) {
+          this.qrCopyBtn.textContent = 'Copy';
+        }
+      }, 1500);
+    });
+  };
+
+  private onQrOpenClick = (): void => {
+    if (!this.qrIsSafeHttpUrl || !isSafeQrOpenUrl(this.detectedQrText)) {
+      return;
+    }
+    void (async () => {
+      try {
+        await this.openDestinationTab(this.detectedQrText);
+        this.close();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (this.ocrStatusText) {
+          this.ocrStatusText.textContent = 'Open QR link failed';
+        }
+        if (this.ocrTimingText) {
+          this.ocrTimingText.textContent = message;
+        }
+      }
+    })();
+  };
+
   private onSelectTextClick = (): void => {
     void this.executeOcrForSelection();
   };
@@ -2132,6 +2449,8 @@ class DrawSearchOverlay {
       'click',
       this.onTurnOnAutoAttachClick,
     );
+    this.qrCopyBtn?.addEventListener('click', this.onQrCopyClick);
+    this.qrOpenBtn?.addEventListener('click', this.onQrOpenClick);
 
     this.selectTextBtn?.addEventListener('click', this.onSelectTextClick);
     this.copyBtn?.addEventListener('click', this.onCopyClick);
@@ -2196,6 +2515,8 @@ class DrawSearchOverlay {
       'click',
       this.onTurnOnAutoAttachClick,
     );
+    this.qrCopyBtn?.removeEventListener('click', this.onQrCopyClick);
+    this.qrOpenBtn?.removeEventListener('click', this.onQrOpenClick);
 
     this.selectTextBtn?.removeEventListener('click', this.onSelectTextClick);
     this.copyBtn?.removeEventListener('click', this.onCopyClick);

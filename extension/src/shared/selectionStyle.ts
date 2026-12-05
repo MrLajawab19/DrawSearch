@@ -80,3 +80,13 @@ export const LIVE_THUMBNAIL_THROTTLE_MS = 60;
 
 /** Delay before re-running OCR after releasing a handle/move in Text mode (ms). */
 export const OCR_READJUST_DEBOUNCE_MS = 400;
+
+/** Selection classifier hint labels shown in Image mode. */
+export const CLASSIFIER_HINT_TEXT = 'Looks like text';
+export const CLASSIFIER_HINT_IMAGE = 'Looks like an image';
+export const CLASSIFIER_HINT_MIXED = 'Looks like image + text';
+
+/** Recommended button highlight styling driven by the selection classifier. */
+export const CLASSIFIER_RECOMMENDED_BG = 'linear-gradient(135deg, #0284c7, #0ea5e9)';
+export const CLASSIFIER_RECOMMENDED_BORDER = 'rgba(125, 211, 252, 0.85)';
+export const CLASSIFIER_RECOMMENDED_GLOW = '0 0 14px rgba(56, 189, 248, 0.45)';
