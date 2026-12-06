@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
   ATTACH_FAILURE_COOLDOWN_MS,
+  BACKUP_WAIT_AFTER_FIRST_MS,
   COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
   createLateConfirmationState,
   createTabAttachState,
+  decideBackupAction,
   detectAttachmentEvidence,
   didAttachmentCountIncrease,
   doesUrlMatchOriginPattern,
+  evaluateReadinessGate,
   getFailureCooldownRemainingMs,
   handleAttemptSettled,
   hasComposerHeightGrown,
   isWithinAttachWindow,
   LATE_CONFIRMATION_WINDOW_MS,
+  MAX_ACTIONS_PER_DOCUMENT,
   mayTryNextAttachMethod,
+  READINESS_COMPLETE_FALLBACK_MS,
+  READINESS_GATE_CAP_MS,
+  READINESS_QUIET_PERIOD_MS,
   shouldTriggerOnTabUpdate,
   stepLateConfirmation,
   stopLateConfirmation,
@@ -322,5 +329,203 @@ describe('attachPlanner: method chaining & count comparison', () => {
         nowMs: 500,
       }),
     ).toEqual({ action: 'noop' });
+  });
+
+  it('evaluates readiness gate cleanly (ready, waiting, 8s fallback, and 10s cap timeout)', () => {
+    expect(READINESS_COMPLETE_FALLBACK_MS).toBe(8000);
+    expect(READINESS_QUIET_PERIOD_MS).toBe(500);
+    expect(READINESS_GATE_CAP_MS).toBe(10000);
+
+    // Not ready: composer missing
+    expect(
+      evaluateReadinessGate({
+        composerFound: false,
+        readyState: 'complete',
+        sinceInjectionMs: 1200,
+        quietMs: 800,
+      }),
+    ).toMatchObject({
+      satisfied: false,
+      fullySatisfied: false,
+      timedOut: false,
+      reason: 'waiting',
+    });
+
+    // Not ready: readyState interactive < 8s
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        readyState: 'interactive',
+        sinceInjectionMs: 3000,
+        quietMs: 600,
+      }),
+    ).toMatchObject({
+      satisfied: false,
+      fullySatisfied: false,
+      reason: 'waiting',
+    });
+
+    // Not ready: quiet period < 500ms
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        readyState: 'complete',
+        sinceInjectionMs: 1500,
+        quietMs: 499,
+      }),
+    ).toMatchObject({
+      satisfied: false,
+      reason: 'waiting',
+    });
+
+    // Fully ready
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        readyState: 'complete',
+        sinceInjectionMs: 1500,
+        quietMs: 500,
+      }),
+    ).toMatchObject({
+      satisfied: true,
+      fullySatisfied: true,
+      timedOut: false,
+      reason: 'all-ready',
+    });
+
+    // 8s readyState fallback + quiet
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        readyState: 'interactive',
+        sinceInjectionMs: 8000,
+        quietMs: 500,
+      }),
+    ).toMatchObject({
+      satisfied: true,
+      fullySatisfied: false,
+      timedOut: false,
+      reason: 'readyState-8s-fallback-and-quiet',
+    });
+
+    // 10s overall cap timeout even if noisy / unready
+    expect(
+      evaluateReadinessGate({
+        composerFound: false,
+        readyState: 'loading',
+        sinceInjectionMs: 10000,
+        quietMs: 0,
+      }),
+    ).toMatchObject({
+      satisfied: true,
+      fullySatisfied: false,
+      timedOut: true,
+      reason: 'cap-10s-timeout',
+    });
+  });
+
+  it('enforces all conditions for the single controlled backup action', () => {
+    expect(BACKUP_WAIT_AFTER_FIRST_MS).toBe(6000);
+    expect(MAX_ACTIONS_PER_DOCUMENT).toBe(2);
+
+    const chatgptOrder = ['file-input', 'focused-paste', 'simulated-paste', 'drop'];
+
+    // Disabled by flag
+    expect(
+      decideBackupAction({
+        enableBackupAction: false,
+        actionsExecuted: 1,
+        evidenceAppearedIn6s: false,
+        attachmentExistsInComposerNow: false,
+        gateFullySatisfied: false,
+        firstMethod: 'file-input',
+        triedMethods: ['file-input'],
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'backup-disabled' });
+
+    // Blocked when cap of 2 reached
+    expect(
+      decideBackupAction({
+        enableBackupAction: true,
+        actionsExecuted: 2,
+        evidenceAppearedIn6s: false,
+        attachmentExistsInComposerNow: false,
+        gateFullySatisfied: false,
+        firstMethod: 'file-input',
+        triedMethods: ['file-input', 'focused-paste'],
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'action-cap-reached' });
+
+    // Blocked if evidence already appeared
+    expect(
+      decideBackupAction({
+        enableBackupAction: true,
+        actionsExecuted: 1,
+        evidenceAppearedIn6s: true,
+        attachmentExistsInComposerNow: false,
+        gateFullySatisfied: false,
+        firstMethod: 'file-input',
+        triedMethods: ['file-input'],
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'evidence-appeared' });
+
+    // Blocked if attachment element exists inside composer now
+    expect(
+      decideBackupAction({
+        enableBackupAction: true,
+        actionsExecuted: 1,
+        evidenceAppearedIn6s: false,
+        attachmentExistsInComposerNow: true,
+        gateFullySatisfied: false,
+        firstMethod: 'file-input',
+        triedMethods: ['file-input'],
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'attachment-in-composer' });
+
+    // Blocked if gate WAS fully satisfied and first method was NOT focused-paste
+    expect(
+      decideBackupAction({
+        enableBackupAction: true,
+        actionsExecuted: 1,
+        evidenceAppearedIn6s: false,
+        attachmentExistsInComposerNow: false,
+        gateFullySatisfied: true,
+        firstMethod: 'file-input',
+        triedMethods: ['file-input'],
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'gate-satisfied-and-not-focused-paste' });
+
+    // Allowed when gate was NOT fully satisfied -> uses next untried method in order
+    expect(
+      decideBackupAction({
+        enableBackupAction: true,
+        actionsExecuted: 1,
+        evidenceAppearedIn6s: false,
+        attachmentExistsInComposerNow: false,
+        gateFullySatisfied: false,
+        firstMethod: 'file-input',
+        triedMethods: ['file-input'],
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: true, nextMethod: 'focused-paste' });
+
+    // Allowed even when gate WAS fully satisfied if first method was focused-paste
+    expect(
+      decideBackupAction({
+        enableBackupAction: true,
+        actionsExecuted: 1,
+        evidenceAppearedIn6s: false,
+        attachmentExistsInComposerNow: false,
+        gateFullySatisfied: true,
+        firstMethod: 'focused-paste',
+        triedMethods: ['focused-paste'],
+        methodOrder: ['focused-paste', 'file-input', 'simulated-paste', 'drop'],
+      }),
+    ).toEqual({ run: true, nextMethod: 'file-input' });
   });
 });

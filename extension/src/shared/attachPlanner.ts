@@ -10,6 +10,11 @@ export const IN_PAGE_DETECT_TIMEOUT_MS = 2500;
 export const LATE_CONFIRMATION_WINDOW_MS = 8000;
 export const COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX = 24;
 export const COMPOSER_ANCESTOR_MAX_LEVELS = 4;
+export const READINESS_COMPLETE_FALLBACK_MS = 8000;
+export const READINESS_QUIET_PERIOD_MS = 500;
+export const READINESS_GATE_CAP_MS = 10000;
+export const BACKUP_WAIT_AFTER_FIRST_MS = 6000;
+export const MAX_ACTIONS_PER_DOCUMENT = 2;
 
 export interface TabAttachState {
   tabId: number;
@@ -380,4 +385,142 @@ export function stopLateConfirmation(state: LateConfirmationState): void {
   if (state.status === 'watching') {
     state.status = 'stopped';
   }
+}
+
+export interface ReadinessGateInput {
+  composerFound: boolean;
+  readyState: string;
+  sinceInjectionMs: number;
+  quietMs: number;
+}
+
+export type ReadinessGateReason =
+  | 'all-ready'
+  | 'readyState-8s-fallback-and-quiet'
+  | 'cap-10s-timeout'
+  | 'waiting';
+
+export interface ReadinessGateDecision {
+  satisfied: boolean;
+  fullySatisfied: boolean;
+  timedOut: boolean;
+  reason: ReadinessGateReason;
+  details: {
+    composerFound: boolean;
+    readyStateComplete: boolean;
+    readyStateFallbackElapsed: boolean;
+    quietSatisfied: boolean;
+  };
+}
+
+/**
+ * Pure readiness gate before the first attach action:
+ * Requires composer found, document.readyState === "complete" (or 8s elapsed),
+ * and 500 ms DOM mutation quiet period, capped at 10 seconds total.
+ */
+export function evaluateReadinessGate(
+  input: ReadinessGateInput,
+): ReadinessGateDecision {
+  const composerFound = Boolean(input.composerFound);
+  const readyStateComplete = input.readyState === 'complete';
+  const readyStateFallbackElapsed =
+    input.sinceInjectionMs >= READINESS_COMPLETE_FALLBACK_MS;
+  const quietSatisfied = input.quietMs >= READINESS_QUIET_PERIOD_MS;
+
+  const details = {
+    composerFound,
+    readyStateComplete,
+    readyStateFallbackElapsed,
+    quietSatisfied,
+  };
+
+  if (composerFound && readyStateComplete && quietSatisfied) {
+    return {
+      satisfied: true,
+      fullySatisfied: true,
+      timedOut: false,
+      reason: 'all-ready',
+      details,
+    };
+  }
+
+  if (composerFound && readyStateFallbackElapsed && quietSatisfied) {
+    return {
+      satisfied: true,
+      fullySatisfied: false,
+      timedOut: false,
+      reason: 'readyState-8s-fallback-and-quiet',
+      details,
+    };
+  }
+
+  if (input.sinceInjectionMs >= READINESS_GATE_CAP_MS) {
+    return {
+      satisfied: true,
+      fullySatisfied: false,
+      timedOut: true,
+      reason: 'cap-10s-timeout',
+      details,
+    };
+  }
+
+  return {
+    satisfied: false,
+    fullySatisfied: false,
+    timedOut: false,
+    reason: 'waiting',
+    details,
+  };
+}
+
+export interface BackupActionCheckInput {
+  enableBackupAction: boolean;
+  actionsExecuted: number;
+  maxActions?: number;
+  evidenceAppearedIn6s: boolean;
+  attachmentExistsInComposerNow: boolean;
+  gateFullySatisfied: boolean;
+  firstMethod: string;
+  triedMethods: ReadonlyArray<string>;
+  methodOrder: ReadonlyArray<string>;
+}
+
+export type BackupActionDecision =
+  | { run: true; nextMethod: string }
+  | { run: false; reason: string };
+
+/**
+ * Pure controlled-backup decision: allows at most one extra action (next untried method
+ * in site order, total actions capped at 2) only when 6s passed without evidence,
+ * no attachment element exists in the composer now, and either the gate was not fully
+ * satisfied or the first method was focused-paste.
+ */
+export function decideBackupAction(
+  input: BackupActionCheckInput,
+): BackupActionDecision {
+  if (!input.enableBackupAction) {
+    return { run: false, reason: 'backup-disabled' };
+  }
+  const maxActions = input.maxActions ?? MAX_ACTIONS_PER_DOCUMENT;
+  if (input.actionsExecuted >= maxActions) {
+    return { run: false, reason: 'action-cap-reached' };
+  }
+  if (input.evidenceAppearedIn6s) {
+    return { run: false, reason: 'evidence-appeared' };
+  }
+  if (input.attachmentExistsInComposerNow) {
+    return { run: false, reason: 'attachment-in-composer' };
+  }
+  if (input.gateFullySatisfied && input.firstMethod !== 'focused-paste') {
+    return { run: false, reason: 'gate-satisfied-and-not-focused-paste' };
+  }
+
+  const nextMethod = input.methodOrder.find(
+    (method) => !input.triedMethods.includes(method),
+  );
+  if (!nextMethod) {
+    return { run: false, reason: 'no-untried-method' };
+  }
+
+  return { run: true, nextMethod };
 }

@@ -6,10 +6,15 @@
  * page text, values, cookies, or storage.
  */
 
-import type { AttachTargetConfig, AutoAttachSiteId } from './attachTargets';
+import type {
+  AttachMethodId,
+  AttachTargetConfig,
+  AutoAttachSiteId,
+} from './attachTargets';
 
 export interface MethodTimingEntry {
   method: string;
+  returnedOk?: boolean;
   startMs: number;
   endMs: number;
   ok: boolean;
@@ -43,9 +48,17 @@ export async function attachImageToPage(
   siteConfigArg?: AttachTargetConfig,
   attemptNumber = 1,
   clickAtMs?: number,
+  extensionVersionArg?: string,
 ): Promise<AttachImageResult> {
-  const t0 = typeof clickAtMs === 'number' ? clickAtMs : Date.now();
+  const injectionAtMs = Date.now();
+  const t0 = typeof clickAtMs === 'number' ? clickAtMs : injectionAtMs;
   const elapsed = () => Date.now() - t0;
+  const sinceInjection = () => Date.now() - injectionAtMs;
+  const extensionVersion =
+    extensionVersionArg ||
+    (typeof chrome !== 'undefined' && chrome.runtime?.getManifest
+      ? chrome.runtime.getManifest().version
+      : 'unknown');
   const alog = (msg: string, extra?: Record<string, unknown>) => {
     const line = `[DrawSearch][attach] attempt=${attemptNumber} ${msg} (+${elapsed()}ms)`;
     if (extra) {
@@ -102,10 +115,33 @@ export async function attachImageToPage(
     __drawsearchToastTimerId?: number;
   };
 
+  const copyTextToClipboardLocal = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const helper = document.createElement('textarea');
+      helper.value = text;
+      helper.setAttribute('readonly', 'true');
+      helper.style.position = 'fixed';
+      helper.style.left = '-9999px';
+      (document.body || document.documentElement).appendChild(helper);
+      helper.select();
+      try {
+        return document.execCommand('copy');
+      } catch {
+        return false;
+      } finally {
+        helper.remove();
+      }
+    }
+  };
+
   const showToast = (
     message: string,
     isSuccess: boolean,
     durationMs = 5000,
+    getDebugJson?: () => string,
   ): void => {
     try {
       if (typeof toastWindow.__drawsearchToastTimerId === 'number') {
@@ -142,22 +178,71 @@ export async function attachImageToPage(
           font-weight: 600;
           line-height: 1.4;
           box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-          pointer-events: none;
+          pointer-events: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .toast-debug-row {
+          display: flex;
+          justify-content: flex-end;
+        }
+        .toast-debug-link {
+          background: none;
+          border: none;
+          padding: 0;
+          color: #7dd3fc;
+          font-family: inherit;
+          font-size: 11px;
+          font-weight: 600;
+          text-decoration: underline;
+          cursor: pointer;
+        }
+        .toast-debug-link:hover {
+          color: #bae6fd;
         }
       `;
       const pill = document.createElement('div');
       pill.className = 'toast';
       pill.setAttribute('role', 'status');
-      pill.textContent = message;
+
+      const msgEl = document.createElement('div');
+      msgEl.textContent = message;
+      pill.appendChild(msgEl);
+
+      const scheduleHide = (ms: number) => {
+        if (typeof toastWindow.__drawsearchToastTimerId === 'number') {
+          window.clearTimeout(toastWindow.__drawsearchToastTimerId);
+        }
+        toastWindow.__drawsearchToastTimerId = window.setTimeout(() => {
+          delete toastWindow.__drawsearchToastTimerId;
+          host.remove();
+        }, ms);
+      };
+
+      if (getDebugJson) {
+        const debugRow = document.createElement('div');
+        debugRow.className = 'toast-debug-row';
+        const debugBtn = document.createElement('button');
+        debugBtn.type = 'button';
+        debugBtn.className = 'toast-debug-link';
+        debugBtn.textContent = 'Copy debug info';
+        debugBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          void copyTextToClipboardLocal(getDebugJson()).then((copied) => {
+            debugBtn.textContent = copied ? 'Copied debug info' : 'Copy failed';
+            scheduleHide(2500);
+          });
+        });
+        debugRow.appendChild(debugBtn);
+        pill.appendChild(debugRow);
+      }
 
       shadow.appendChild(style);
       shadow.appendChild(pill);
       (document.body || document.documentElement).appendChild(host);
 
-      toastWindow.__drawsearchToastTimerId = window.setTimeout(() => {
-        delete toastWindow.__drawsearchToastTimerId;
-        host.remove();
-      }, durationMs);
+      scheduleHide(durationMs);
     } catch {
       // Ignore UI toast failures
     }
@@ -173,6 +258,7 @@ export async function attachImageToPage(
       id: 'chatgpt',
       label: 'ChatGPT',
       originPattern: 'https://chatgpt.com/*',
+      methodOrder: ['file-input', 'focused-paste', 'simulated-paste', 'drop'],
       composerSelectors: ['#prompt-textarea', 'form div[contenteditable="true"]'],
       fileInputSelectors: ['input[type="file"]'],
       attachmentSelectors: [
@@ -183,11 +269,13 @@ export async function attachImageToPage(
       ],
       waitTimeoutMs: 4000,
       detectTimeoutMs: 2500,
+      enableBackupAction: true,
     },
     claude: {
       id: 'claude',
       label: 'Claude',
       originPattern: 'https://claude.ai/*',
+      methodOrder: ['focused-paste', 'file-input', 'simulated-paste', 'drop'],
       composerSelectors: [
         'div.ProseMirror[contenteditable="true"]',
         'div[contenteditable="true"]',
@@ -201,10 +289,18 @@ export async function attachImageToPage(
       ],
       waitTimeoutMs: 4000,
       detectTimeoutMs: 2500,
+      enableBackupAction: true,
     },
   };
 
   const config = siteConfigArg ?? defaultConfigs[destination];
+  const methodOrder: AttachMethodId[] = config.methodOrder ?? [
+    'focused-paste',
+    'file-input',
+    'simulated-paste',
+    'drop',
+  ];
+  const enableBackupAction = config.enableBackupAction !== false;
   let actionsExecuted = 0;
 
   const setLockStateOnExit = (outcome: 'done' | 'maybe-done' | 'idle') => {
@@ -242,14 +338,67 @@ export async function attachImageToPage(
     };
   }
 
-  const composerWaitCapMs = Math.min(config.waitTimeoutMs || 4000, 4000);
   const detectLimitMs = 2500;
+  const backupWaitMs = 6000;
   const lateConfirmationMs = 8000;
+  const maxActionsPerDoc = 2;
   const minContainerHeightGrowthPx = 24;
+  const readinessFallbackMs = 8000;
+  const readinessQuietMs = 500;
+  const readinessCapMs = 10000;
 
   const methodResults: MethodTimingEntry[] = [];
   let totalMethodAttempts = 0;
   let pageReadyMs: number | undefined;
+
+  let gateInfo = {
+    satisfied: false,
+    fullySatisfied: false,
+    reason: 'not-started',
+    timeMs: 0,
+  };
+  let latestReadyState: DocumentReadyState = document.readyState;
+  let latestCountBefore = 0;
+  let latestCountAfter = 0;
+  let latestHeightBefore: number | null = null;
+  let latestHeightAfter: number | null = null;
+  let firstEvidenceAtMs: number | 'never' = 'never';
+
+  const getDebugJsonString = (): string =>
+    JSON.stringify(
+      {
+        destination,
+        readyState: latestReadyState,
+        gate: {
+          satisfied: gateInfo.satisfied,
+          fullySatisfied: gateInfo.fullySatisfied,
+          reason: gateInfo.reason,
+          timeMs: Math.round(gateInfo.timeMs),
+        },
+        methodsTried: methodResults.map((m) => ({
+          method: m.method,
+          returnedOk: Boolean(m.returnedOk),
+          ok: Boolean(m.ok),
+          startMs: Math.round(m.startMs),
+          endMs: Math.round(m.endMs),
+        })),
+        evidence: {
+          countBefore: latestCountBefore,
+          countAfter: latestCountAfter,
+          heightBeforePx: latestHeightBefore,
+          heightAfterPx: latestHeightAfter,
+          firstAppearedMs:
+            typeof firstEvidenceAtMs === 'number'
+              ? Math.round(firstEvidenceAtMs)
+              : 'never',
+        },
+        actions: actionsExecuted,
+        totalTimeMs: Math.round(elapsed()),
+        extensionVersion,
+      },
+      null,
+      2,
+    );
 
   const failAndToast = (baseReason: string): AttachImageResult => {
     setLockStateOnExit('idle');
@@ -274,6 +423,8 @@ export async function attachImageToPage(
     showToast(
       `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${totalMethodAttempts}, actions=${actionsExecuted}, hasFocus ${hasFocusNow}]`,
       false,
+      6000,
+      getDebugJsonString,
     );
     return {
       ok: false,
@@ -383,14 +534,106 @@ export async function attachImageToPage(
     return null;
   };
 
-  const findAnyFileInput = (): HTMLInputElement | null => {
+  const inputAcceptsImages = (input: HTMLInputElement): boolean => {
+    if (input.disabled) {
+      return false;
+    }
+    const rawAccept = (input.getAttribute('accept') || '').trim().toLowerCase();
+    if (!rawAccept) {
+      return true;
+    }
+    const tokens = rawAccept.split(',').map((t) => t.trim());
+    return tokens.some(
+      (tok) =>
+        tok === '*/*' ||
+        tok === 'image/*' ||
+        tok.startsWith('image/') ||
+        tok === '.png' ||
+        tok === '.jpg' ||
+        tok === '.jpeg' ||
+        tok === '.webp' ||
+        tok === '.gif',
+    );
+  };
+
+  const hasExplicitImageAccept = (input: HTMLInputElement): boolean => {
+    const rawAccept = (input.getAttribute('accept') || '').trim().toLowerCase();
+    if (!rawAccept) {
+      return false;
+    }
+    return rawAccept.includes('image/') || rawAccept.includes('.png');
+  };
+
+  const getElementDistanceToComposer = (
+    composerEl: Element | null,
+    candidate: Element,
+  ): number => {
+    if (!composerEl) {
+      return 1000;
+    }
+    const composerAncestors = new Map<Element, number>();
+    let cur: Element | null = composerEl;
+    let steps = 0;
+    while (cur && steps < 20) {
+      composerAncestors.set(cur, steps);
+      cur = cur.parentElement;
+      steps += 1;
+    }
+    let candCur: Element | null = candidate;
+    let candSteps = 0;
+    while (candCur && candSteps < 20) {
+      const hit = composerAncestors.get(candCur);
+      if (typeof hit === 'number') {
+        return hit + candSteps;
+      }
+      candCur = candCur.parentElement;
+      candSteps += 1;
+    }
+    return 1000;
+  };
+
+  const findBestImageFileInput = (
+    composerEl: Element | null,
+  ): HTMLInputElement | null => {
+    const seen = new Set<HTMLInputElement>();
+    const candidates: HTMLInputElement[] = [];
     for (const sel of config.fileInputSelectors) {
-      const el = document.querySelector(sel);
-      if (el instanceof HTMLInputElement && !el.disabled) {
-        return el;
+      const nodes = document.querySelectorAll(sel);
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (
+          node instanceof HTMLInputElement &&
+          node.type.toLowerCase() === 'file' &&
+          !seen.has(node) &&
+          inputAcceptsImages(node)
+        ) {
+          seen.add(node);
+          candidates.push(node);
+        }
       }
     }
-    return null;
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    const composerForm = composerEl?.closest?.('form') ?? null;
+    candidates.sort((a, b) => {
+      const aInForm = composerForm ? composerForm.contains(a) : false;
+      const bInForm = composerForm ? composerForm.contains(b) : false;
+      if (aInForm !== bInForm) {
+        return aInForm ? -1 : 1;
+      }
+      const aExplicit = hasExplicitImageAccept(a);
+      const bExplicit = hasExplicitImageAccept(b);
+      if (aExplicit !== bExplicit) {
+        return aExplicit ? -1 : 1;
+      }
+      return (
+        getElementDistanceToComposer(composerEl, a) -
+        getElementDistanceToComposer(composerEl, b)
+      );
+    });
+    return candidates[0];
   };
 
   const findLargestVisibleEditableElement = (): HTMLElement | null => {
@@ -639,6 +882,33 @@ export async function attachImageToPage(
     return dt;
   };
 
+  const containerAttachmentSelector =
+    'img[src^="blob:"], img[src^="data:"], form img, fieldset img, canvas, video, div[role="progressbar"], [data-testid*="attachment" i], [data-testid*="file-thumbnail" i]';
+
+  const hasAttachmentInsideContainer = (
+    containerEl: HTMLElement | null,
+  ): boolean => {
+    if (!containerEl || !containerEl.isConnected) {
+      return false;
+    }
+    const nodes = containerEl.querySelectorAll(containerAttachmentSelector);
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.id === 'drawsearch-attach-toast-host') {
+        continue;
+      }
+      if (
+        el.tagName === 'BUTTON' ||
+        el.getAttribute('role') === 'button' ||
+        el.tagName === 'INPUT'
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  };
+
   const logAttachDiag = (params: {
     method: AttachImageResult['method'];
     readyState: DocumentReadyState;
@@ -650,19 +920,27 @@ export async function attachImageToPage(
     afterCount: number;
     firstEvidenceMs: number | null;
   }): void => {
+    latestReadyState = params.readyState;
+    latestCountBefore = params.beforeCount;
+    latestCountAfter = params.afterCount;
+    latestHeightBefore = params.beforeHeight;
+    latestHeightAfter = params.afterHeight;
+    firstEvidenceAtMs =
+      typeof params.firstEvidenceMs === 'number'
+        ? Math.round(params.firstEvidenceMs)
+        : 'never';
+
     console.log('[DrawSearch][attach][diag]', {
       method: params.method,
       readyState: params.readyState,
+      gate: gateInfo,
       hasFocus: params.hasFocus,
       activeElementTag: params.activeElementTag,
       composerHeightBefore: params.beforeHeight,
       composerHeightAfter: params.afterHeight,
       evidenceCountBefore: params.beforeCount,
       evidenceCountAfter: params.afterCount,
-      evidenceFirstAppearedMs:
-        typeof params.firstEvidenceMs === 'number'
-          ? Math.round(params.firstEvidenceMs)
-          : 'never',
+      evidenceFirstAppearedMs: firstEvidenceAtMs,
     });
   };
 
@@ -716,7 +994,12 @@ export async function attachImageToPage(
         afterCount,
         firstEvidenceMs,
       });
-      showToast(`DrawSearch: image attached (took ${tookSeconds} s)`, true, 5000);
+      showToast(
+        `DrawSearch: image attached (took ${tookSeconds} s)`,
+        true,
+        5000,
+        getDebugJsonString,
+      );
     };
 
     const timeoutLate = () => {
@@ -744,6 +1027,7 @@ export async function attachImageToPage(
         'Image copied. If it is not in the chat box, click the box and press Ctrl+V.',
         false,
         6000,
+        getDebugJsonString,
       );
     };
 
@@ -816,6 +1100,8 @@ export async function attachImageToPage(
     showToast(
       `DrawSearch: attached via ${params.method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
       true,
+      5000,
+      getDebugJsonString,
     );
     return {
       ok: true,
@@ -860,7 +1146,7 @@ export async function attachImageToPage(
       firstEvidenceMs: null,
     });
     alog(
-      `method="${params.method}" action returned true; no evidence after ${detectLimitMs}ms -> maybe-done (watching ${lateConfirmationMs}ms with no new actions)`,
+      `method="${params.method}" action returned true; no evidence -> maybe-done (watching ${lateConfirmationMs}ms with no new actions)`,
       {
         beforeCount: params.beforeCount,
         afterCount,
@@ -873,6 +1159,7 @@ export async function attachImageToPage(
       `DrawSearch: image sent to the chat box. If it is missing, press Ctrl+V. (${Math.round(totalMs)} ms, page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
       true,
       lateConfirmationMs + 2000,
+      getDebugJsonString,
     );
     startLateConfirmationWatcher({
       method: params.method,
@@ -902,17 +1189,289 @@ export async function attachImageToPage(
   const failures: string[] = [];
 
   /**
-   * Executes one attach action, counts it, logs its return value, and waits up to 2500ms
-   * for DOM or height evidence when it returns true. Never runs another method if the action returned true.
+   * Readiness gate before the first attach action:
+   * waits until composer is found, visible, enabled & focusable; document.readyState is
+   * "complete" (or 8s elapsed since injection); and document body had no mutations for 500ms
+   * (quiet period), capped at 10s total.
    */
-  const runSingleAction = async (
-    methodName: AttachImageResult['method'],
-    executeFn: () => boolean,
-    targetEl: Element | null = null,
-  ): Promise<AttachImageResult | null> => {
+  const waitForReadinessGate = (): Promise<{
+    satisfied: boolean;
+    fullySatisfied: boolean;
+    timedOut: boolean;
+    reason: string;
+    timeMs: number;
+    composerEl: HTMLElement | null;
+  }> => {
+    const getComposer = (): HTMLElement | null => {
+      const bySel = findVisibleComposerBySelector()?.el;
+      if (bySel) {
+        return bySel;
+      }
+      if (isEditableElement(document.activeElement)) {
+        return document.activeElement;
+      }
+      return null;
+    };
+
+    const bodyRoot = document.body || document.documentElement;
+    let lastMutationAtMs = Date.now();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let observer: MutationObserver | null = null;
+      let pollId: number | null = null;
+      let quietTimerId: number | null = null;
+      let capTimerId: number | null = null;
+      let fallbackTimerId: number | null = null;
+
+      const finish = (result: {
+        satisfied: boolean;
+        fullySatisfied: boolean;
+        timedOut: boolean;
+        reason: string;
+        composerEl: HTMLElement | null;
+        quietMs: number;
+      }) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        observer?.disconnect();
+        document.removeEventListener('readystatechange', evaluate, true);
+        window.removeEventListener('focusin', evaluate, true);
+        if (pollId !== null) {
+          window.clearInterval(pollId);
+        }
+        if (quietTimerId !== null) {
+          window.clearTimeout(quietTimerId);
+        }
+        if (capTimerId !== null) {
+          window.clearTimeout(capTimerId);
+        }
+        if (fallbackTimerId !== null) {
+          window.clearTimeout(fallbackTimerId);
+        }
+
+        const timeMs = sinceInjection();
+        gateInfo = {
+          satisfied: result.satisfied,
+          fullySatisfied: result.fullySatisfied,
+          reason: result.reason,
+          timeMs,
+        };
+        latestReadyState = document.readyState;
+
+        console.log('[DrawSearch][attach][diag]', {
+          stage: 'readiness-gate',
+          gateSatisfied: result.satisfied,
+          gateFullySatisfied: result.fullySatisfied,
+          gateTimedOut: result.timedOut,
+          gateReason: result.reason,
+          gateTimeMs: Math.round(timeMs),
+          readyState: document.readyState,
+          composerFound: Boolean(result.composerEl),
+          quietMs: Math.round(result.quietMs),
+          hasFocus: document.hasFocus(),
+          activeElementTag: document.activeElement?.tagName ?? null,
+        });
+
+        resolve({
+          satisfied: result.satisfied,
+          fullySatisfied: result.fullySatisfied,
+          timedOut: result.timedOut,
+          reason: result.reason,
+          timeMs,
+          composerEl: result.composerEl,
+        });
+      };
+
+      const evaluate = () => {
+        if (settled) {
+          return;
+        }
+        const now = Date.now();
+        const elapsedInj = sinceInjection();
+        const quietMs = now - lastMutationAtMs;
+        const composerEl = getComposer();
+        const readyComplete = document.readyState === 'complete';
+        const readyFallback = elapsedInj >= readinessFallbackMs;
+        const quietOk = quietMs >= readinessQuietMs;
+
+        if (composerEl && readyComplete && quietOk) {
+          finish({
+            satisfied: true,
+            fullySatisfied: true,
+            timedOut: false,
+            reason: 'all-ready',
+            composerEl,
+            quietMs,
+          });
+          return;
+        }
+
+        if (composerEl && readyFallback && quietOk) {
+          finish({
+            satisfied: true,
+            fullySatisfied: false,
+            timedOut: false,
+            reason: 'readyState-8s-fallback-and-quiet',
+            composerEl,
+            quietMs,
+          });
+          return;
+        }
+
+        if (elapsedInj >= readinessCapMs) {
+          finish({
+            satisfied: true,
+            fullySatisfied: false,
+            timedOut: true,
+            reason: 'cap-10s-timeout',
+            composerEl,
+            quietMs,
+          });
+        }
+      };
+
+      const scheduleQuietCheck = () => {
+        if (quietTimerId !== null) {
+          window.clearTimeout(quietTimerId);
+        }
+        quietTimerId = window.setTimeout(evaluate, readinessQuietMs + 5);
+      };
+
+      if (bodyRoot && typeof MutationObserver !== 'undefined') {
+        observer = new MutationObserver((mutations) => {
+          const relevant = mutations.some((m) => {
+            const t = m.target;
+            return !(
+              t instanceof Element && t.id === 'drawsearch-attach-toast-host'
+            );
+          });
+          if (relevant) {
+            lastMutationAtMs = Date.now();
+            scheduleQuietCheck();
+          }
+        });
+        observer.observe(bodyRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+        });
+      }
+
+      document.addEventListener('readystatechange', evaluate, true);
+      window.addEventListener('focusin', evaluate, true);
+      pollId = window.setInterval(evaluate, 100);
+      fallbackTimerId = window.setTimeout(evaluate, readinessFallbackMs + 5);
+      capTimerId = window.setTimeout(evaluate, readinessCapMs + 5);
+      scheduleQuietCheck();
+    });
+  };
+
+  interface MethodExecutionOutcome {
+    returnedOk: boolean;
+    mStart: number;
+    actionReadyState: DocumentReadyState;
+    actionHasFocus: boolean;
+    actionActiveTag: string | null;
+    beforeCount: number;
+    beforeHeight: number | null;
+    initialContainer: HTMLElement | null;
+    entry: MethodTimingEntry;
+  }
+
+  const executeMethodOnce = (
+    methodName: AttachMethodId,
+    composerEl: HTMLElement | null,
+  ): MethodExecutionOutcome | null => {
+    let targetEl: Element | null = null;
+    let execFn: (() => boolean) | null = null;
+
+    if (methodName === 'file-input') {
+      const fileInputEl = findBestImageFileInput(composerEl);
+      const dt = fileInputEl ? buildDataTransfer() : null;
+      if (fileInputEl && dt) {
+        targetEl = fileInputEl;
+        execFn = () => {
+          fileInputEl.files = dt.files;
+          fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
+          return (fileInputEl.files?.length ?? 0) > 0;
+        };
+      }
+    } else if (methodName === 'focused-paste') {
+      const activeOrComposer = isEditableElement(document.activeElement)
+        ? document.activeElement
+        : composerEl;
+      if (activeOrComposer) {
+        targetEl = activeOrComposer;
+        execFn = () => {
+          if (!isEditableElement(document.activeElement) && composerEl) {
+            focusAndPlaceCaret(composerEl);
+          }
+          return document.execCommand('paste');
+        };
+      }
+    } else if (methodName === 'simulated-paste') {
+      const dt = composerEl ? buildDataTransfer() : null;
+      if (composerEl && dt) {
+        targetEl = composerEl;
+        execFn = () => {
+          focusAndPlaceCaret(composerEl);
+          let pasteEvent: ClipboardEvent;
+          try {
+            pasteEvent = new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: dt,
+            });
+          } catch {
+            pasteEvent = new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+            });
+            Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
+          }
+          composerEl.dispatchEvent(pasteEvent);
+          return true;
+        };
+      }
+    } else if (methodName === 'drop') {
+      const dt = composerEl ? buildDataTransfer() : null;
+      if (composerEl && dt) {
+        const dropTarget = composerEl.closest?.('form') || composerEl;
+        targetEl = dropTarget;
+        execFn = () => {
+          for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
+            let dragEvent: DragEvent;
+            try {
+              dragEvent = new DragEvent(evtType, {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: dt,
+              });
+            } catch {
+              dragEvent = new DragEvent(evtType, {
+                bubbles: true,
+                cancelable: true,
+              });
+              Object.defineProperty(dragEvent, 'dataTransfer', { value: dt });
+            }
+            dropTarget.dispatchEvent(dragEvent);
+          }
+          return true;
+        };
+      }
+    }
+
+    if (!execFn) {
+      return null;
+    }
+
     const beforeCount = countDocumentAttachments();
     const initialContainer = findComposerContainer(
-      targetEl || document.activeElement,
+      composerEl || targetEl || document.activeElement,
     );
     const beforeHeight = measureContainerHeight(initialContainer);
     const actionReadyState = document.readyState;
@@ -932,17 +1491,19 @@ export async function attachImageToPage(
     let returnedOk = false;
     try {
       actionsExecuted += 1;
-      returnedOk = Boolean(executeFn());
+      returnedOk = Boolean(execFn());
       alog(`action method=${methodName} returned=${returnedOk} actions=${actionsExecuted}`);
     } catch (err) {
       const mEnd = elapsed();
       const msg = err instanceof Error ? err.message : String(err);
-      methodResults.push({
+      const entry: MethodTimingEntry = {
         method: methodName,
+        returnedOk: false,
         startMs: mStart,
         endMs: mEnd,
         ok: false,
-      });
+      };
+      methodResults.push(entry);
       logAttachDiag({
         method: methodName,
         readyState: actionReadyState,
@@ -956,17 +1517,29 @@ export async function attachImageToPage(
       });
       alog(`action method=${methodName} threw=${msg} actions=${actionsExecuted}`);
       failures.push(`${methodName}: ${msg}`);
-      return null;
+      return {
+        returnedOk: false,
+        mStart,
+        actionReadyState,
+        actionHasFocus,
+        actionActiveTag,
+        beforeCount,
+        beforeHeight,
+        initialContainer,
+        entry,
+      };
     }
 
+    const entry: MethodTimingEntry = {
+      method: methodName,
+      returnedOk,
+      startMs: mStart,
+      endMs: elapsed(),
+      ok: false,
+    };
+    methodResults.push(entry);
+
     if (!returnedOk) {
-      const mEnd = elapsed();
-      methodResults.push({
-        method: methodName,
-        startMs: mStart,
-        endMs: mEnd,
-        ok: false,
-      });
       logAttachDiag({
         method: methodName,
         readyState: actionReadyState,
@@ -981,351 +1554,175 @@ export async function attachImageToPage(
       tlog(`method end: ${methodName}`, {
         ok: false,
         returnedOk: false,
-        durationMs: mEnd - mStart,
+        durationMs: entry.endMs - mStart,
       });
       failures.push(`${methodName}: action returned false`);
-      return null;
     }
 
-    const evidence = await waitForAttachmentEvidence(
+    return {
+      returnedOk,
+      mStart,
+      actionReadyState,
+      actionHasFocus,
+      actionActiveTag,
       beforeCount,
       beforeHeight,
       initialContainer,
-      detectLimitMs,
-    );
-    const mEnd = elapsed();
-    methodResults.push({
-      method: methodName,
-      startMs: mStart,
-      endMs: mEnd,
-      ok: evidence.detected,
-    });
-    tlog(`method end: ${methodName}`, {
-      ok: evidence.detected,
-      returnedOk: true,
-      durationMs: mEnd - mStart,
-    });
-
-    if (evidence.detected) {
-      return succeed({
-        method: methodName,
-        readyState: actionReadyState,
-        hasFocus: actionHasFocus,
-        activeElementTag: actionActiveTag,
-        beforeCount,
-        beforeHeight,
-        initialContainer,
-        firstEvidenceMs: evidence.firstEvidenceMs,
-      });
-    }
-
-    // Action returned true, nothing detected after 2500ms -> maybe-attached; never run another method
-    return maybeAttached({
-      method: methodName,
-      readyState: actionReadyState,
-      hasFocus: actionHasFocus,
-      activeElementTag: actionActiveTag,
-      beforeCount,
-      beforeHeight,
-      initialContainer,
-      actionElapsedMs: mStart,
-    });
+      entry,
+    };
   };
 
-  /**
-   * Wait up to 4000ms for a focused editable element OR a known composer selector.
-   */
-  const waitForFocusedOrComposer = (
-    timeoutMs: number,
-  ): Promise<
-    | { kind: 'focused' }
-    | { kind: 'composer'; el: HTMLElement; selector: string }
-    | { kind: 'timeout' }
-  > => {
-    if (isEditableElement(document.activeElement)) {
-      return Promise.resolve({ kind: 'focused' });
+  // 1. Wait for readiness gate (composer + readyState complete or 8s + 500ms quiet, cap 10s)
+  const gate = await waitForReadinessGate();
+  const resolvedComposer =
+    gate.composerEl ||
+    findVisibleComposerBySelector()?.el ||
+    (isEditableElement(document.activeElement) ? document.activeElement : null) ||
+    findLargestVisibleEditableElement();
+
+  if (resolvedComposer) {
+    pageReadyMs = elapsed();
+  }
+
+  const triedMethods = new Set<AttachMethodId>();
+  let primaryOutcome: MethodExecutionOutcome | null = null;
+  let primaryMethod: AttachMethodId | null = null;
+
+  // 2. Execute methods in per-site order until an action returns true or 2-action cap reached
+  for (const methodName of methodOrder) {
+    if (actionsExecuted >= maxActionsPerDoc) {
+      break;
     }
-    const immediateSelector = findVisibleComposerBySelector();
-    if (immediateSelector) {
-      return Promise.resolve({
-        kind: 'composer',
-        el: immediateSelector.el,
-        selector: immediateSelector.selector,
-      });
+    if (triedMethods.has(methodName)) {
+      continue;
     }
+    const res = executeMethodOnce(methodName, resolvedComposer);
+    if (!res) {
+      continue;
+    }
+    triedMethods.add(methodName);
+    if (res.returnedOk) {
+      primaryOutcome = res;
+      primaryMethod = methodName;
+      break;
+    }
+  }
 
-    return new Promise((resolve) => {
-      let settled = false;
-      let observer: MutationObserver | null = null;
-      let pollId: number | null = null;
-      let timerId: number | null = null;
+  if (!primaryOutcome || !primaryMethod) {
+    return failAndToast(
+      failures[0] || 'no composer or attach method succeeded',
+    );
+  }
 
-      const finish = (
-        outcome:
-          | { kind: 'focused' }
-          | { kind: 'composer'; el: HTMLElement; selector: string }
-          | { kind: 'timeout' },
-      ) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        observer?.disconnect();
-        window.removeEventListener('focusin', onFocusIn, true);
-        if (pollId !== null) {
-          window.clearInterval(pollId);
-        }
-        if (timerId !== null) {
-          window.clearTimeout(timerId);
-        }
-        resolve(outcome);
-      };
+  // 3. Watch for evidence after first returning action (6s if backup is potentially eligible, else 2.5s)
+  const backupPotentiallyEligible =
+    enableBackupAction &&
+    actionsExecuted < maxActionsPerDoc &&
+    (!gate.fullySatisfied || primaryMethod === 'focused-paste');
 
-      const check = () => {
-        if (isEditableElement(document.activeElement)) {
-          finish({ kind: 'focused' });
-          return;
-        }
-        const hit = findVisibleComposerBySelector();
-        if (hit) {
-          finish({ kind: 'composer', el: hit.el, selector: hit.selector });
-        }
-      };
+  const firstWaitMs = backupPotentiallyEligible ? backupWaitMs : detectLimitMs;
+  const firstEvidence = await waitForAttachmentEvidence(
+    primaryOutcome.beforeCount,
+    primaryOutcome.beforeHeight,
+    primaryOutcome.initialContainer,
+    firstWaitMs,
+  );
+  primaryOutcome.entry.endMs = elapsed();
+  primaryOutcome.entry.ok = firstEvidence.detected;
 
-      const onFocusIn = () => check();
-      window.addEventListener('focusin', onFocusIn, true);
+  if (firstEvidence.detected) {
+    return succeed({
+      method: primaryMethod,
+      readyState: primaryOutcome.actionReadyState,
+      hasFocus: primaryOutcome.actionHasFocus,
+      activeElementTag: primaryOutcome.actionActiveTag,
+      beforeCount: primaryOutcome.beforeCount,
+      beforeHeight: primaryOutcome.beforeHeight,
+      initialContainer: primaryOutcome.initialContainer,
+      firstEvidenceMs: firstEvidence.firstEvidenceMs,
+    });
+  }
 
-      const root = document.documentElement || document.body;
-      if (root && typeof MutationObserver !== 'undefined') {
-        observer = new MutationObserver(check);
-        observer.observe(root, {
-          childList: true,
-          subtree: true,
-          attributes: true,
+  // 4. Controlled single backup action if all conditions hold
+  if (backupPotentiallyEligible) {
+    const activeContainer = getActiveContainer(primaryOutcome.initialContainer);
+    const attachmentExistsInComposerNow =
+      hasAttachmentInsideContainer(activeContainer);
+
+    if (!attachmentExistsInComposerNow) {
+      const nextComposer =
+        resolvedComposer && resolvedComposer.isConnected
+          ? resolvedComposer
+          : findVisibleComposerBySelector()?.el ||
+            (isEditableElement(document.activeElement)
+              ? document.activeElement
+              : null) ||
+            findLargestVisibleEditableElement();
+
+      for (const nextMethod of methodOrder) {
+        if (actionsExecuted >= maxActionsPerDoc) {
+          break;
+        }
+        if (triedMethods.has(nextMethod)) {
+          continue;
+        }
+        const backupRes = executeMethodOnce(nextMethod, nextComposer);
+        if (!backupRes) {
+          continue;
+        }
+        triedMethods.add(nextMethod);
+        if (!backupRes.returnedOk) {
+          break; // Never attempt a 3rd action
+        }
+
+        const backupEvidence = await waitForAttachmentEvidence(
+          backupRes.beforeCount,
+          backupRes.beforeHeight,
+          backupRes.initialContainer,
+          detectLimitMs,
+        );
+        backupRes.entry.endMs = elapsed();
+        backupRes.entry.ok = backupEvidence.detected;
+
+        if (backupEvidence.detected) {
+          return succeed({
+            method: nextMethod,
+            readyState: backupRes.actionReadyState,
+            hasFocus: backupRes.actionHasFocus,
+            activeElementTag: backupRes.actionActiveTag,
+            beforeCount: backupRes.beforeCount,
+            beforeHeight: backupRes.beforeHeight,
+            initialContainer: backupRes.initialContainer,
+            firstEvidenceMs: backupEvidence.firstEvidenceMs,
+          });
+        }
+
+        // Keep watching 8 seconds after the last action with honest toast
+        return maybeAttached({
+          method: nextMethod,
+          readyState: backupRes.actionReadyState,
+          hasFocus: backupRes.actionHasFocus,
+          activeElementTag: backupRes.actionActiveTag,
+          beforeCount: backupRes.beforeCount,
+          beforeHeight: backupRes.beforeHeight,
+          initialContainer: backupRes.initialContainer,
+          actionElapsedMs: backupRes.mStart,
         });
       }
-      pollId = window.setInterval(check, 250);
-      timerId = window.setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
-    });
-  };
-
-  /**
-   * Tries fallback attach methods sequentially (at most ONE action each), stopping immediately
-   * whenever any action returns true (confirmed or maybe-attached).
-   */
-  const runFallbackMethodsOnTarget = async (
-    targetEl: Element | null,
-    methodLabelPrefix: AttachImageResult['method'] | null,
-    skipExecCommandOnTarget: boolean,
-  ): Promise<AttachImageResult | null> => {
-    if (targetEl && !skipExecCommandOnTarget) {
-      const methodName: AttachImageResult['method'] =
-        methodLabelPrefix || 'execCommand-paste';
-      const pasteRes = await runSingleAction(
-        methodName,
-        () => {
-          focusAndPlaceCaret(targetEl);
-          return document.execCommand('paste');
-        },
-        targetEl,
-      );
-      if (pasteRes) {
-        return pasteRes;
-      }
+    } else {
+      alog('backup skipped: attachment-like element exists inside composer now');
     }
-
-    const fileInputEl = findAnyFileInput();
-    if (fileInputEl) {
-      const dt = buildDataTransfer();
-      if (dt) {
-        const fileRes = await runSingleAction(
-          'file-input',
-          () => {
-            fileInputEl.files = dt.files;
-            fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
-            fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
-            return (fileInputEl.files?.length ?? 0) > 0;
-          },
-          fileInputEl,
-        );
-        if (fileRes) {
-          return fileRes;
-        }
-      }
-    }
-
-    if (targetEl) {
-      const dt = buildDataTransfer();
-      if (dt) {
-        const simRes = await runSingleAction(
-          'simulated-paste',
-          () => {
-            focusAndPlaceCaret(targetEl);
-            let pasteEvent: ClipboardEvent;
-            try {
-              pasteEvent = new ClipboardEvent('paste', {
-                bubbles: true,
-                cancelable: true,
-                clipboardData: dt,
-              });
-            } catch {
-              pasteEvent = new ClipboardEvent('paste', {
-                bubbles: true,
-                cancelable: true,
-              });
-              Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
-            }
-            targetEl.dispatchEvent(pasteEvent);
-            return true;
-          },
-          targetEl,
-        );
-        if (simRes) {
-          return simRes;
-        }
-      }
-    }
-
-    if (targetEl) {
-      const dt = buildDataTransfer();
-      if (dt) {
-        const dropTarget = targetEl.closest?.('form') || targetEl;
-        const dropRes = await runSingleAction(
-          'drop',
-          () => {
-            for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
-              let dragEvent: DragEvent;
-              try {
-                dragEvent = new DragEvent(evtType, {
-                  bubbles: true,
-                  cancelable: true,
-                  dataTransfer: dt,
-                });
-              } catch {
-                dragEvent = new DragEvent(evtType, {
-                  bubbles: true,
-                  cancelable: true,
-                });
-                Object.defineProperty(dragEvent, 'dataTransfer', { value: dt });
-              }
-              dropTarget.dispatchEvent(dragEvent);
-            }
-            return true;
-          },
-          dropTarget,
-        );
-        if (dropRes) {
-          return dropRes;
-        }
-      }
-    }
-
-    return null;
-  };
-
-  // Start immediately!
-  const outcome = await waitForFocusedOrComposer(composerWaitCapMs);
-
-  if (outcome.kind === 'focused') {
-    pageReadyMs = elapsed();
-    if (isEditableElement(document.activeElement)) {
-      const focusedRes = await runSingleAction(
-        'focused-paste',
-        () => document.execCommand('paste'),
-        document.activeElement,
-      );
-      if (focusedRes) {
-        return focusedRes;
-      }
-    }
-
-    const activeFallbackTarget = isEditableElement(document.activeElement)
-      ? document.activeElement
-      : findVisibleComposerBySelector()?.el || findLargestVisibleEditableElement();
-    const afterFocusedFallback = await runFallbackMethodsOnTarget(
-      activeFallbackTarget,
-      null,
-      true,
-    );
-    if (afterFocusedFallback) {
-      return afterFocusedFallback;
-    }
-    return failAndToast(failures[0] || 'focused-paste and fallbacks returned false');
   }
 
-  if (outcome.kind === 'composer') {
-    pageReadyMs = elapsed();
-    tlog('composer found via selector', {
-      selector: outcome.selector,
-      hasFocus: document.hasFocus(),
-      activeElementTag: document.activeElement?.tagName ?? null,
-    });
-
-    let skippedActivePaste = false;
-    if (isEditableElement(document.activeElement)) {
-      const focusedRes = await runSingleAction(
-        'focused-paste',
-        () => document.execCommand('paste'),
-        document.activeElement,
-      );
-      if (focusedRes) {
-        return focusedRes;
-      }
-      skippedActivePaste = outcome.el === document.activeElement;
-    }
-
-    const composerRes = await runFallbackMethodsOnTarget(
-      outcome.el,
-      'execCommand-paste',
-      skippedActivePaste,
-    );
-    if (composerRes) {
-      return composerRes;
-    }
-    return failAndToast(failures[0] || 'composer methods returned false');
-  }
-
-  // Timeout after 4s: try focused-element method once, then largest visible editable element
-  tlog('4s composer wait timed out, trying late focused & largest editable fallbacks', {
-    hasFocus: document.hasFocus(),
-    activeElementTag: document.activeElement?.tagName ?? null,
+  // No backup ran (or backup returned false); keep watching 8s after last action
+  return maybeAttached({
+    method: primaryMethod,
+    readyState: primaryOutcome.actionReadyState,
+    hasFocus: primaryOutcome.actionHasFocus,
+    activeElementTag: primaryOutcome.actionActiveTag,
+    beforeCount: primaryOutcome.beforeCount,
+    beforeHeight: primaryOutcome.beforeHeight,
+    initialContainer: primaryOutcome.initialContainer,
+    actionElapsedMs: primaryOutcome.mStart,
   });
-
-  if (isEditableElement(document.activeElement)) {
-    pageReadyMs = elapsed();
-    const lateFocusedRes = await runSingleAction(
-      'focused-paste',
-      () => document.execCommand('paste'),
-      document.activeElement,
-    );
-    if (lateFocusedRes) {
-      return lateFocusedRes;
-    }
-  }
-
-  const largestEditable = findLargestVisibleEditableElement();
-  const fallbackTarget = largestEditable;
-
-  if (fallbackTarget) {
-    if (typeof pageReadyMs !== 'number') {
-      pageReadyMs = elapsed();
-    }
-    const largestRes = await runFallbackMethodsOnTarget(
-      fallbackTarget,
-      'largest-editable',
-      false,
-    );
-    if (largestRes) {
-      return largestRes;
-    }
-  } else {
-    const fileOnlyRes = await runFallbackMethodsOnTarget(null, null, true);
-    if (fileOnlyRes) {
-      return fileOnlyRes;
-    }
-  }
-
-  return failAndToast(
-    failures[0] || 'no focused input or composer matched within 4s',
-  );
 }

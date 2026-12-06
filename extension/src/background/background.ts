@@ -508,11 +508,12 @@ function monitorAndAutoAttachTab(
           .catch(() => {});
       }
 
+      const extensionVersion = chrome.runtime.getManifest().version;
       const results = await chrome.scripting.executeScript({
         target: { tabId },
         injectImmediately: true,
         func: attachImageToPage,
-        args: [destination, dataUrlArg, target, attempt, t0],
+        args: [destination, dataUrlArg, target, attempt, t0, extensionVersion],
       });
       finalResult = results?.[0]?.result as AttachImageResult | undefined;
       const endMs = elapsed();

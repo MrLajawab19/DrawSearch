@@ -16,21 +16,29 @@
 import type { ActionDestinationId, AiDestinationId } from './destinations';
 
 export type AutoAttachSiteId = AiDestinationId;
+export type AttachMethodId =
+  | 'file-input'
+  | 'focused-paste'
+  | 'simulated-paste'
+  | 'drop';
 
 export interface AttachTargetConfig {
   id: AutoAttachSiteId;
   label: string;
   originPattern: string;
+  methodOrder: AttachMethodId[];
   composerSelectors: string[];
   fileInputSelectors: string[];
   attachmentSelectors: string[];
   waitTimeoutMs: number;
   detectTimeoutMs: number;
+  enableBackupAction?: boolean;
 }
 
 export const ATTACH_WAIT_TIMEOUT_MS = 4000;
 export const ATTACH_DETECT_TIMEOUT_MS = 2500;
 export const TAB_ATTACH_WINDOW_MS = 20000;
+export const ENABLE_BACKUP_ACTION = true;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
 export const LEGACY_GOOGLE_LENS_ORIGIN = 'https://lens.google.com/*' as const;
 
@@ -47,6 +55,7 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     id: 'chatgpt',
     label: 'ChatGPT',
     originPattern: 'https://chatgpt.com/*',
+    methodOrder: ['file-input', 'focused-paste', 'simulated-paste', 'drop'],
     composerSelectors: ['#prompt-textarea', 'form div[contenteditable="true"]'],
     fileInputSelectors: ['input[type="file"]'],
     attachmentSelectors: [
@@ -57,11 +66,13 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     ],
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
+    enableBackupAction: ENABLE_BACKUP_ACTION,
   },
   claude: {
     id: 'claude',
     label: 'Claude',
     originPattern: 'https://claude.ai/*',
+    methodOrder: ['focused-paste', 'file-input', 'simulated-paste', 'drop'],
     composerSelectors: [
       'div.ProseMirror[contenteditable="true"]',
       'div[contenteditable="true"]',
@@ -75,6 +86,7 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     ],
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
+    enableBackupAction: ENABLE_BACKUP_ACTION,
   },
 };
 
@@ -339,4 +351,75 @@ export function formatAttachFailureToast(
   const actionsPart =
     typeof params.actions === 'number' ? `, actions=${params.actions}` : '';
   return `Auto-attach failed: ${fullReason}. Image copied. Press Ctrl+V. [composer ${composerText}, attempts ${params.attempts}${actionsPart}, hasFocus ${params.hasFocus}]`;
+}
+
+export interface AttachMethodDebugEntry {
+  method: string;
+  returnedOk: boolean;
+  ok: boolean;
+  startMs: number;
+  endMs: number;
+}
+
+export interface AttachDebugInfo {
+  destination: AutoAttachSiteId | string;
+  readyState: string;
+  gate: {
+    satisfied: boolean;
+    fullySatisfied: boolean;
+    reason: string;
+    timeMs: number;
+  };
+  methodsTried: AttachMethodDebugEntry[];
+  evidence: {
+    countBefore: number;
+    countAfter: number;
+    heightBeforePx: number | null;
+    heightAfterPx: number | null;
+    firstAppearedMs: number | 'never';
+  };
+  actions: number;
+  totalTimeMs: number;
+  extensionVersion: string;
+}
+
+/**
+ * Formats non-sensitive timing/evidence diagnostics for one-click clipboard copy.
+ * Contains no page text and no image bytes/URLs.
+ */
+export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
+  return JSON.stringify(
+    {
+      destination: info.destination,
+      readyState: info.readyState,
+      gate: {
+        satisfied: info.gate.satisfied,
+        fullySatisfied: info.gate.fullySatisfied,
+        reason: info.gate.reason,
+        timeMs: Math.round(info.gate.timeMs),
+      },
+      methodsTried: info.methodsTried.map((m) => ({
+        method: m.method,
+        returnedOk: Boolean(m.returnedOk),
+        ok: Boolean(m.ok),
+        startMs: Math.round(m.startMs),
+        endMs: Math.round(m.endMs),
+      })),
+      evidence: {
+        countBefore: info.evidence.countBefore,
+        countAfter: info.evidence.countAfter,
+        heightBeforePx: info.evidence.heightBeforePx,
+        heightAfterPx: info.evidence.heightAfterPx,
+        firstAppearedMs:
+          typeof info.evidence.firstAppearedMs === 'number'
+            ? Math.round(info.evidence.firstAppearedMs)
+            : 'never',
+      },
+      actions: info.actions,
+      totalTimeMs: Math.round(info.totalTimeMs),
+      extensionVersion: info.extensionVersion,
+    },
+    null,
+    2,
+  );
 }

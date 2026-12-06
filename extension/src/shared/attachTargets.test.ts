@@ -3,9 +3,11 @@ import {
   ATTACH_DETECT_TIMEOUT_MS,
   ATTACH_TARGETS,
   ATTACH_WAIT_TIMEOUT_MS,
+  buildAttachDebugInfoJson,
   buildAttachFailureReason,
   buildAttachmentCheckSelectors,
   decodeDataUrlToBytes,
+  ENABLE_BACKUP_ACTION,
   formatAttachFailureToast,
   formatAttachSuccessToast,
   formatAttachTimingSummary,
@@ -45,6 +47,19 @@ describe('attachTargets: destination to origin mapping & selectors', () => {
     ]);
     expect(ATTACH_TARGETS.claude.fileInputSelectors).toEqual([
       'input[type="file"]',
+    ]);
+    expect(ENABLE_BACKUP_ACTION).toBe(true);
+    expect(ATTACH_TARGETS.chatgpt.methodOrder).toEqual([
+      'file-input',
+      'focused-paste',
+      'simulated-paste',
+      'drop',
+    ]);
+    expect(ATTACH_TARGETS.claude.methodOrder).toEqual([
+      'focused-paste',
+      'file-input',
+      'simulated-paste',
+      'drop',
     ]);
   });
 
@@ -230,5 +245,69 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     ).toBe(
       'Auto-attach failed: document did not have focus (hasFocus=false); no composer found. Image copied. Press Ctrl+V. [composer none, attempts 1, actions=0, hasFocus false]',
     );
+  });
+
+  it('builds structured privacy-safe debug info JSON without page text or images', () => {
+    const raw = buildAttachDebugInfoJson({
+      destination: 'chatgpt',
+      readyState: 'complete',
+      gate: {
+        satisfied: true,
+        fullySatisfied: true,
+        reason: 'all-ready',
+        timeMs: 842.7,
+      },
+      methodsTried: [
+        {
+          method: 'file-input',
+          returnedOk: true,
+          ok: true,
+          startMs: 845.2,
+          endMs: 1120.8,
+        },
+      ],
+      evidence: {
+        countBefore: 1,
+        countAfter: 2,
+        heightBeforePx: 54,
+        heightAfterPx: 112,
+        firstAppearedMs: 1120.4,
+      },
+      actions: 1,
+      totalTimeMs: 1125.9,
+      extensionVersion: '0.10.14',
+    });
+
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    expect(parsed).toEqual({
+      destination: 'chatgpt',
+      readyState: 'complete',
+      gate: {
+        satisfied: true,
+        fullySatisfied: true,
+        reason: 'all-ready',
+        timeMs: 843,
+      },
+      methodsTried: [
+        {
+          method: 'file-input',
+          returnedOk: true,
+          ok: true,
+          startMs: 845,
+          endMs: 1121,
+        },
+      ],
+      evidence: {
+        countBefore: 1,
+        countAfter: 2,
+        heightBeforePx: 54,
+        heightAfterPx: 112,
+        firstAppearedMs: 1120,
+      },
+      actions: 1,
+      totalTimeMs: 1126,
+      extensionVersion: '0.10.14',
+    });
+    expect(raw).not.toContain('data:image/');
   });
 });
