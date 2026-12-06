@@ -16,7 +16,10 @@ import type {
 
 export interface MethodTimingEntry {
   method: string;
-  returnedOk?: boolean;
+  executed: boolean;
+  touched: boolean;
+  returnedOk: boolean;
+  reason: string;
   startMs: number;
   endMs: number;
   ok: boolean;
@@ -84,6 +87,7 @@ export async function attachImageToPage(
     __drawsearchAttachState?: InPageLockState;
     __drawsearchPendingDataUrl?: string;
     __drawsearchFirstInjectionMs?: number;
+    __drawsearchActionCount?: number;
   };
 
   const rawInjectionMs = Math.round(injectionAtMs - t0);
@@ -278,7 +282,7 @@ export async function attachImageToPage(
       id: 'chatgpt',
       label: 'ChatGPT',
       originPattern: 'https://chatgpt.com/*',
-      methodOrder: ['file-input', 'focused-paste', 'simulated-paste', 'drop'],
+      methodOrder: ['focused-paste'],
       composerSelectors: [
         '#prompt-textarea',
         'main form .ProseMirror[contenteditable="true"]',
@@ -296,7 +300,8 @@ export async function attachImageToPage(
       gateQuietMs: 250,
       waitTimeoutMs: 4000,
       detectTimeoutMs: 2500,
-      enableBackupAction: true,
+      enableBackupAction: false,
+      enableRecoveryAction: false,
     },
     claude: {
       id: 'claude',
@@ -318,7 +323,8 @@ export async function attachImageToPage(
       gateQuietMs: 500,
       waitTimeoutMs: 4000,
       detectTimeoutMs: 2500,
-      enableBackupAction: true,
+      enableBackupAction: false,
+      enableRecoveryAction: false,
     },
   };
 
@@ -329,7 +335,8 @@ export async function attachImageToPage(
     'simulated-paste',
     'drop',
   ];
-  const enableBackupAction = config.enableBackupAction !== false;
+  const enableBackupAction = config.enableBackupAction === true;
+  const enableRecoveryAction = config.enableRecoveryAction === true;
   let actionsExecuted = 0;
 
   const setLockStateOnExit = (outcome: 'done' | 'maybe-done' | 'idle') => {
@@ -370,7 +377,7 @@ export async function attachImageToPage(
   const detectLimitMs = 2500;
   const recoveryDelayMs = 4000;
   const lateConfirmationMs = 8000;
-  const maxActionsPerDoc = 2;
+  const maxActionsPerDoc = 1;
   const minContainerHeightGrowthPx = 24;
   const readinessStableMs =
     typeof config.gateStableMs === 'number'
@@ -388,6 +395,7 @@ export async function attachImageToPage(
   const maxGateFallbackTickMs = 100;
 
   const methodResults: MethodTimingEntry[] = [];
+  const actionLog: Array<{ method: string; reason: string; startMs: number }> = [];
   const pasteEvents: PasteEventDebugEntry[] = [];
   let pasteListenerAttached = false;
   let totalMethodAttempts = 0;
@@ -542,9 +550,87 @@ export async function attachImageToPage(
   let latestThumbnailsAfter = 0;
   let latestDuplicateSuspected = false;
   let firstEvidenceAtMs: number | 'never' = 'never';
+  let latestInitialContainer: HTMLElement | null = null;
 
-  const getDebugJsonString = (): string =>
-    JSON.stringify(
+  interface DomSnapshotEntry {
+    tagName: string;
+    role?: string;
+    type?: string;
+    'data-testid'?: string;
+    'aria-label'?: string;
+    children?: DomSnapshotEntry[];
+  }
+
+  // Captures structural attributes only (never textContent, values, src URLs, or images)
+  const captureComposerDomSnapshot = (
+    rootEl: HTMLElement | null,
+  ): DomSnapshotEntry | null => {
+    if (!rootEl || !rootEl.isConnected) {
+      return null;
+    }
+    const maxNodes = 60;
+    const maxDepth = 6;
+    const maxAriaLen = 40;
+    let count = 0;
+
+    const walk = (el: Element, depth: number): DomSnapshotEntry | null => {
+      if (
+        count >= maxNodes ||
+        depth > maxDepth ||
+        el.id === 'drawsearch-attach-toast-host'
+      ) {
+        return null;
+      }
+      count += 1;
+
+      const entry: DomSnapshotEntry = {
+        tagName: el.tagName.toUpperCase(),
+      };
+      const roleAttr = el.getAttribute('role');
+      if (roleAttr) {
+        entry.role = roleAttr;
+      }
+      const typeAttr = el.getAttribute('type');
+      if (typeAttr) {
+        entry.type = typeAttr;
+      }
+      const testIdAttr = el.getAttribute('data-testid');
+      if (testIdAttr) {
+        entry['data-testid'] = testIdAttr;
+      }
+      const ariaLabelAttr = el.getAttribute('aria-label');
+      if (ariaLabelAttr) {
+        entry['aria-label'] = ariaLabelAttr.slice(0, maxAriaLen);
+      }
+
+      if (depth < maxDepth && el.children.length > 0) {
+        const childEntries: DomSnapshotEntry[] = [];
+        for (let i = 0; i < el.children.length; i++) {
+          if (count >= maxNodes) {
+            break;
+          }
+          const snapped = walk(el.children[i], depth + 1);
+          if (snapped) {
+            childEntries.push(snapped);
+          }
+        }
+        if (childEntries.length > 0) {
+          entry.children = childEntries;
+        }
+      }
+
+      return entry;
+    };
+
+    return walk(rootEl, 0);
+  };
+
+  const getDebugJsonString = (): string => {
+    const snapshotContainer =
+      latestInitialContainer && latestInitialContainer.isConnected
+        ? latestInitialContainer
+        : null;
+    return JSON.stringify(
       {
         destination,
         readyState: latestReadyState,
@@ -563,11 +649,20 @@ export async function attachImageToPage(
         },
         methodsTried: methodResults.map((m) => ({
           method: m.method,
+          executed: Boolean(m.executed),
+          touched: Boolean(m.touched),
           returnedOk: Boolean(m.returnedOk),
+          reason: m.reason,
           ok: Boolean(m.ok),
           startMs: Math.round(m.startMs),
           endMs: Math.round(m.endMs),
         })),
+        actionLog: actionLog.map((a) => ({
+          method: a.method,
+          reason: a.reason,
+          startMs: Math.round(a.startMs),
+        })),
+        domSnapshot: captureComposerDomSnapshot(snapshotContainer),
         pasteEvents: pasteEvents.map((p) => ({
           targetTag: p.targetTag,
           targetId: p.targetId,
@@ -598,6 +693,7 @@ export async function attachImageToPage(
       null,
       2,
     );
+  };
 
   const failAndToast = (baseReason: string): AttachImageResult => {
     detachPasteListener();
@@ -1995,7 +2091,10 @@ export async function attachImageToPage(
   };
 
   interface MethodExecutionOutcome {
+    executed: boolean;
+    touched: boolean;
     returnedOk: boolean;
+    reason: string;
     mStart: number;
     actionReadyState: DocumentReadyState;
     actionHasFocus: boolean;
@@ -2010,23 +2109,81 @@ export async function attachImageToPage(
   const executeMethodOnce = (
     methodName: AttachMethodId,
     composerEl: HTMLElement | null,
-  ): MethodExecutionOutcome | null => {
+    actionTriggerReason = 'primary-auto-attach',
+  ): MethodExecutionOutcome => {
+    const mStart = elapsed();
+    const initialContainer = findComposerContainer(
+      composerEl || document.activeElement,
+    );
+    if (initialContainer && !latestInitialContainer) {
+      latestInitialContainer = initialContainer;
+    }
+    const beforeCount = countDocumentAttachments();
+    const beforeHeight = measureContainerHeight(initialContainer);
+    const thumbnailsBefore = countComposerThumbnails(initialContainer);
+    const actionReadyState = document.readyState;
+    const actionHasFocus = document.hasFocus();
+    const actionActiveTag = document.activeElement?.tagName ?? null;
+
+    const currentWindowActions = globalWindow.__drawsearchActionCount ?? 0;
+    if (currentWindowActions >= maxActionsPerDoc) {
+      const blockedReason = `blocked: window.__drawsearchActionCount already ${currentWindowActions}`;
+      const blockedEntry: MethodTimingEntry = {
+        method: methodName,
+        executed: false,
+        touched: false,
+        returnedOk: false,
+        reason: blockedReason,
+        startMs: mStart,
+        endMs: mStart,
+        ok: false,
+      };
+      methodResults.push(blockedEntry);
+      alog(`refused action method=${methodName} (${blockedReason})`);
+      return {
+        executed: false,
+        touched: false,
+        returnedOk: false,
+        reason: blockedReason,
+        mStart,
+        actionReadyState,
+        actionHasFocus,
+        actionActiveTag,
+        beforeCount,
+        beforeHeight,
+        thumbnailsBefore,
+        initialContainer,
+        entry: blockedEntry,
+      };
+    }
+
     let targetEl: Element | null = null;
-    let execFn: (() => boolean) | null = null;
+    let execFn: (() => { returnedOk: boolean; touched: boolean; reason: string }) | null =
+      null;
+    let skipReason = `no target for ${methodName}`;
 
     if (methodName === 'file-input') {
       const fileInputEl = findBestImageFileInput(composerEl);
       const dt = fileInputEl ? buildDataTransfer() : null;
       if (!fileInputEl) {
-        alog('method="file-input" skipped: no matching image <input type="file"> found');
-      }
-      if (fileInputEl && dt) {
+        skipReason = 'no matching image <input type="file"> found';
+        alog(`method="file-input" skipped: ${skipReason}`);
+      } else if (!dt) {
+        skipReason = 'missing image DataTransfer';
+      } else {
         targetEl = fileInputEl;
         execFn = () => {
           fileInputEl.files = dt.files;
           fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
           fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
-          return (fileInputEl.files?.length ?? 0) > 0;
+          const hasFilesAfter = (fileInputEl.files?.length ?? 0) > 0;
+          return {
+            returnedOk: hasFilesAfter,
+            touched: true,
+            reason: hasFilesAfter
+              ? 'file-input-files-set-and-dispatched'
+              : 'file-input-set-files-and-dispatched-events-then-files-cleared',
+          };
         };
       }
     } else if (methodName === 'focused-paste') {
@@ -2037,18 +2194,31 @@ export async function attachImageToPage(
           ? document.activeElement
           : null;
       const targetComposer = composerEl || fallbackActive;
-      if (targetComposer) {
+      if (!targetComposer) {
+        skipReason = 'no focusable composer target found';
+      } else {
         targetEl = targetComposer;
         execFn = () => {
           if (document.activeElement !== targetComposer) {
             focusAndPlaceCaret(targetComposer);
           }
-          return document.execCommand('paste');
+          const okPaste = document.execCommand('paste');
+          return {
+            returnedOk: okPaste,
+            touched: true,
+            reason: okPaste
+              ? 'execCommand-paste-returned-true'
+              : 'execCommand-paste-returned-false',
+          };
         };
       }
     } else if (methodName === 'simulated-paste') {
       const dt = composerEl ? buildDataTransfer() : null;
-      if (composerEl && dt) {
+      if (!composerEl) {
+        skipReason = 'no composer element for simulated-paste';
+      } else if (!dt) {
+        skipReason = 'missing image DataTransfer';
+      } else {
         targetEl = composerEl;
         execFn = () => {
           focusAndPlaceCaret(composerEl);
@@ -2067,12 +2237,20 @@ export async function attachImageToPage(
             Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
           }
           composerEl.dispatchEvent(pasteEvent);
-          return true;
+          return {
+            returnedOk: true,
+            touched: true,
+            reason: 'simulated-paste-dispatched',
+          };
         };
       }
     } else if (methodName === 'drop') {
       const dt = composerEl ? buildDataTransfer() : null;
-      if (composerEl && dt) {
+      if (!composerEl) {
+        skipReason = 'no composer element for drop';
+      } else if (!dt) {
+        skipReason = 'missing image DataTransfer';
+      } else {
         const dropTarget = composerEl.closest?.('form') || composerEl;
         targetEl = dropTarget;
         execFn = () => {
@@ -2093,26 +2271,52 @@ export async function attachImageToPage(
             }
             dropTarget.dispatchEvent(dragEvent);
           }
-          return true;
+          return {
+            returnedOk: true,
+            touched: true,
+            reason: 'drop-events-dispatched',
+          };
         };
       }
     }
 
     if (!execFn) {
-      return null;
+      const skippedEntry: MethodTimingEntry = {
+        method: methodName,
+        executed: false,
+        touched: false,
+        returnedOk: false,
+        reason: skipReason,
+        startMs: mStart,
+        endMs: mStart,
+        ok: false,
+      };
+      methodResults.push(skippedEntry);
+      return {
+        executed: false,
+        touched: false,
+        returnedOk: false,
+        reason: skipReason,
+        mStart,
+        actionReadyState,
+        actionHasFocus,
+        actionActiveTag,
+        beforeCount,
+        beforeHeight,
+        thumbnailsBefore,
+        initialContainer,
+        entry: skippedEntry,
+      };
     }
 
-    const beforeCount = countDocumentAttachments();
-    const initialContainer = findComposerContainer(
-      composerEl || targetEl || document.activeElement,
-    );
-    const beforeHeight = measureContainerHeight(initialContainer);
-    const thumbnailsBefore = countComposerThumbnails(initialContainer);
-    const actionReadyState = document.readyState;
-    const actionHasFocus = document.hasFocus();
-    const actionActiveTag = document.activeElement?.tagName ?? null;
+    const resolvedContainer =
+      findComposerContainer(composerEl || targetEl || document.activeElement) ||
+      initialContainer;
+    if (resolvedContainer) {
+      latestInitialContainer = resolvedContainer;
+    }
+
     totalMethodAttempts += 1;
-    const mStart = elapsed();
     if (timeline.actionStart === null) {
       timeline.actionStart = Math.round(mStart);
     }
@@ -2126,23 +2330,41 @@ export async function attachImageToPage(
       activeElementTag: actionActiveTag,
     });
 
+    globalWindow.__drawsearchActionCount = currentWindowActions + 1;
+    actionsExecuted += 1;
+    actionLog.push({
+      method: methodName,
+      reason: actionTriggerReason,
+      startMs: Math.round(mStart),
+    });
+
     let returnedOk = false;
+    let touched = true;
+    let actionReason = `${methodName}-executed`;
     try {
-      actionsExecuted += 1;
-      returnedOk = Boolean(execFn());
-      alog(`action method=${methodName} returned=${returnedOk} actions=${actionsExecuted}`);
+      const outcome = execFn();
+      returnedOk = Boolean(outcome.returnedOk);
+      touched = Boolean(outcome.touched);
+      actionReason = outcome.reason;
+      alog(
+        `action method=${methodName} executed=true touched=${touched} returned=${returnedOk} actions=${actionsExecuted} windowActionCount=${globalWindow.__drawsearchActionCount}`,
+      );
     } catch (err) {
       const mEnd = elapsed();
       const msg = err instanceof Error ? err.message : String(err);
+      actionReason = `${methodName}: threw ${msg}`;
       const entry: MethodTimingEntry = {
         method: methodName,
+        executed: true,
+        touched: true,
         returnedOk: false,
+        reason: actionReason,
         startMs: mStart,
         endMs: mEnd,
         ok: false,
       };
       methodResults.push(entry);
-      const activeContainer = getActiveContainer(initialContainer);
+      const activeContainer = getActiveContainer(resolvedContainer);
       logAttachDiag({
         method: methodName,
         readyState: actionReadyState,
@@ -2160,7 +2382,10 @@ export async function attachImageToPage(
       alog(`action method=${methodName} threw=${msg} actions=${actionsExecuted}`);
       failures.push(`${methodName}: ${msg}`);
       return {
+        executed: true,
+        touched: true,
         returnedOk: false,
+        reason: actionReason,
         mStart,
         actionReadyState,
         actionHasFocus,
@@ -2168,14 +2393,17 @@ export async function attachImageToPage(
         beforeCount,
         beforeHeight,
         thumbnailsBefore,
-        initialContainer,
+        initialContainer: resolvedContainer,
         entry,
       };
     }
 
     const entry: MethodTimingEntry = {
       method: methodName,
+      executed: true,
+      touched,
       returnedOk,
+      reason: actionReason,
       startMs: mStart,
       endMs: elapsed(),
       ok: false,
@@ -2183,7 +2411,7 @@ export async function attachImageToPage(
     methodResults.push(entry);
 
     if (!returnedOk) {
-      const activeContainer = getActiveContainer(initialContainer);
+      const activeContainer = getActiveContainer(resolvedContainer);
       logAttachDiag({
         method: methodName,
         readyState: actionReadyState,
@@ -2200,14 +2428,20 @@ export async function attachImageToPage(
       });
       tlog(`method end: ${methodName}`, {
         ok: false,
+        executed: true,
+        touched,
         returnedOk: false,
+        reason: actionReason,
         durationMs: entry.endMs - mStart,
       });
-      failures.push(`${methodName}: action returned false`);
+      failures.push(`${methodName}: ${actionReason}`);
     }
 
     return {
+      executed: true,
+      touched,
       returnedOk,
+      reason: actionReason,
       mStart,
       actionReadyState,
       actionHasFocus,
@@ -2215,7 +2449,7 @@ export async function attachImageToPage(
       beforeCount,
       beforeHeight,
       thumbnailsBefore,
-      initialContainer,
+      initialContainer: resolvedContainer,
       entry,
     };
   };
@@ -2247,6 +2481,9 @@ export async function attachImageToPage(
 
   const resolvedComposer = gate.composerEl || findBestPriorityComposer(false);
   latestComposerInfo = describeComposer(resolvedComposer);
+  if (resolvedComposer) {
+    latestInitialContainer = findComposerContainer(resolvedComposer);
+  }
 
   if (resolvedComposer) {
     pageReadyMs = elapsed();
@@ -2259,20 +2496,25 @@ export async function attachImageToPage(
   let primaryOutcome: MethodExecutionOutcome | null = null;
   let primaryMethod: AttachMethodId | null = null;
 
-  // 2. Execute methods in per-site order until an action returns true or 2-action cap reached
+  // 2. Execute methods in per-site order; stop immediately after ANY method touches the page (touched=true)
+  // or when window.__drawsearchActionCount reaches 1 (never run a second action regardless of returnedOk).
   for (const methodName of methodOrder) {
-    if (actionsExecuted >= maxActionsPerDoc) {
+    if (
+      actionsExecuted >= maxActionsPerDoc ||
+      (globalWindow.__drawsearchActionCount ?? 0) >= maxActionsPerDoc
+    ) {
       break;
     }
     if (triedMethods.has(methodName)) {
       continue;
     }
-    const res = executeMethodOnce(methodName, resolvedComposer);
-    if (!res) {
-      continue;
-    }
+    const res = executeMethodOnce(
+      methodName,
+      resolvedComposer,
+      'primary-auto-attach',
+    );
     triedMethods.add(methodName);
-    if (res.returnedOk) {
+    if (res.touched || res.executed) {
       primaryOutcome = res;
       primaryMethod = methodName;
       break;
@@ -2281,18 +2523,19 @@ export async function attachImageToPage(
 
   if (!primaryOutcome || !primaryMethod) {
     return failAndToast(
-      failures[0] || 'no composer or attach method succeeded',
+      failures[0] || 'no composer or attach method found a target',
     );
   }
 
-  // 3. Watch composer-scoped evidence + node identity for 4s after the first action
+  // 3. Watch composer-scoped evidence + node identity after the single action
   const watchedNode: Element | null = resolvedComposer;
+  const evidenceWaitMs = enableRecoveryAction ? recoveryDelayMs : detectLimitMs;
   const firstEvidence = await waitForComposerEvidence(
     primaryOutcome.thumbnailsBefore,
     primaryOutcome.beforeHeight,
     primaryOutcome.initialContainer,
     watchedNode,
-    recoveryDelayMs,
+    evidenceWaitMs,
   );
   primaryOutcome.entry.endMs = elapsed();
   primaryOutcome.entry.ok = firstEvidence.detected;
@@ -2311,7 +2554,7 @@ export async function attachImageToPage(
     });
   }
 
-  // Check identity & composer-scoped evidence right at the 4-second boundary
+  // Check identity & composer-scoped evidence right at the wait boundary
   trackComposerIdentity(watchedNode);
   const checkContainerNow = getActiveContainer(primaryOutcome.initialContainer);
   if (
@@ -2337,13 +2580,15 @@ export async function attachImageToPage(
     });
   }
 
-  // 4. One recovery action if composer was replaced, evidence is unconfirmed, and actions < 2
+  // 4. Second-chance recovery path (gated off by ENABLE_RECOVERY_ACTION=false & ENABLE_BACKUP_ACTION=false)
   const recoveryMethod = methodOrder.find((m) => m !== 'file-input') ?? null;
   if (
+    enableRecoveryAction &&
+    enableBackupAction &&
     composerReplaced &&
     actionsExecuted < maxActionsPerDoc &&
-    recoveryMethod &&
-    enableBackupAction
+    (globalWindow.__drawsearchActionCount ?? 0) < maxActionsPerDoc &&
+    recoveryMethod
   ) {
     const recoveryGate = await waitForReadinessGate(false);
     const recoveryComposer =
@@ -2375,8 +2620,12 @@ export async function attachImageToPage(
     if (recoveryGate.proceedWithAction && recoveryComposer) {
       latestComposerInfo = describeComposer(recoveryComposer);
       recoveryUsed = true;
-      const recoveryRes = executeMethodOnce(recoveryMethod, recoveryComposer);
-      if (recoveryRes?.returnedOk) {
+      const recoveryRes = executeMethodOnce(
+        recoveryMethod,
+        recoveryComposer,
+        'recovery-after-replace',
+      );
+      if (recoveryRes.executed) {
         const recoveryEvidence = await waitForComposerEvidence(
           recoveryRes.thumbnailsBefore,
           recoveryRes.beforeHeight,

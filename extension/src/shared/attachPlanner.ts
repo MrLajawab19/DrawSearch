@@ -17,6 +17,7 @@ export const GATE_FALLBACK_TIMER_MAX_MS = 100;
 export const RECOVERY_CHECK_DELAY_MS = 4000;
 export const BACKUP_WAIT_AFTER_FIRST_MS = 6000;
 export const MAX_ACTIONS_PER_DOCUMENT = 2;
+export const MAX_DOCUMENT_TOUCHING_ACTIONS = 1;
 
 export interface TabAttachState {
   tabId: number;
@@ -225,6 +226,54 @@ export function handleAttemptSettled(
   }
 
   return { action: 'wait-for-next-update' };
+}
+
+export interface MethodAttemptOutcome {
+  executed: boolean;
+  touched: boolean;
+  returnedOk: boolean;
+  reason: string;
+}
+
+/**
+ * Absolute single-action guard: once window.__drawsearchActionCount >= 1 OR any prior
+ * method had touched=true, NO further method may run in this document regardless of returnedOk.
+ * Only a method with touched=false (e.g. target element missing) may advance to the next method.
+ */
+export function canRunNextAttachMethod(
+  previousOutcome: Pick<MethodAttemptOutcome, 'touched' | 'returnedOk'> | null,
+  windowActionCount: number,
+): { allowed: boolean; reason: string } {
+  if (windowActionCount >= MAX_DOCUMENT_TOUCHING_ACTIONS) {
+    return {
+      allowed: false,
+      reason: 'blocked: window.__drawsearchActionCount already reached 1',
+    };
+  }
+  if (previousOutcome && previousOutcome.touched) {
+    return {
+      allowed: false,
+      reason: 'blocked: previous method already touched page state',
+    };
+  }
+  return {
+    allowed: true,
+    reason: previousOutcome
+      ? 'previous-method-did-not-touch-page'
+      : 'no-action-executed-yet',
+  };
+}
+
+export function countExecutedAttachActions(
+  outcomes: ReadonlyArray<Pick<MethodAttemptOutcome, 'executed'>>,
+): number {
+  let count = 0;
+  for (const outcome of outcomes) {
+    if (outcome.executed) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -684,6 +733,7 @@ export function isDuplicateAttachmentSuspected(
 }
 
 export interface RecoveryActionCheckInput {
+  enableRecoveryAction?: boolean;
   evidenceStatus: EvidenceClassification;
   composerReplaced: boolean;
   elapsedSinceFirstActionMs: number;
@@ -698,13 +748,16 @@ export type RecoveryActionDecision =
   | { run: false; reason: string };
 
 /**
- * Pure recovery decision: runs ONE extra action 4s after the first action ONLY when
- * composer-scoped evidence is not confirmed, composerReplaced is true, actions < 2,
- * and readiness gate on the new composer succeeded, using the first non-file-input method.
+ * Pure recovery decision: gated behind enableRecoveryAction; runs ONE extra action
+ * 4s after the first action ONLY when enabled, composer-scoped evidence is not confirmed,
+ * composerReplaced is true, actions < maxActions, and readiness gate on the new composer succeeded.
  */
 export function decideRecoveryAction(
   input: RecoveryActionCheckInput,
 ): RecoveryActionDecision {
+  if (input.enableRecoveryAction === false) {
+    return { run: false, reason: 'recovery-disabled' };
+  }
   const maxActions = input.maxActions ?? MAX_ACTIONS_PER_DOCUMENT;
   if (input.evidenceStatus === 'confirmed') {
     return { run: false, reason: 'evidence-already-confirmed' };

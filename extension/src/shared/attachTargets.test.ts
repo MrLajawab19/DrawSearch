@@ -10,10 +10,15 @@ import {
   CHATGPT_AUTO_ATTACH_VISIBLE,
   CHATGPT_GATE_QUIET_MS,
   CHATGPT_GATE_STABLE_MS,
+  CHATGPT_USE_FILE_INPUT,
   CLAUDE_GATE_QUIET_MS,
   CLAUDE_GATE_STABLE_MS,
   decodeDataUrlToBytes,
+  DOM_SNAPSHOT_ARIA_LABEL_MAX_CHARS,
+  DOM_SNAPSHOT_MAX_DEPTH,
+  DOM_SNAPSHOT_MAX_NODES,
   ENABLE_BACKUP_ACTION,
+  ENABLE_RECOVERY_ACTION,
   findBiggestTimelineGap,
   formatAttachFailureToast,
   formatAttachSuccessToast,
@@ -29,6 +34,7 @@ import {
   isAutoAttachSite,
   ORDERED_ATTACH_SITE_IDS,
   planImageDestinationAction,
+  sanitizeDomSnapshot,
 } from './attachTargets';
 
 describe('attachTargets: destination to origin mapping & selectors', () => {
@@ -62,19 +68,20 @@ describe('attachTargets: destination to origin mapping & selectors', () => {
     expect(ATTACH_TARGETS.claude.fileInputSelectors).toEqual([
       'input[type="file"]',
     ]);
-    expect(ENABLE_BACKUP_ACTION).toBe(true);
-    expect(ATTACH_TARGETS.chatgpt.methodOrder).toEqual([
-      'file-input',
-      'focused-paste',
-      'simulated-paste',
-      'drop',
-    ]);
+    expect(ENABLE_BACKUP_ACTION).toBe(false);
+    expect(ENABLE_RECOVERY_ACTION).toBe(false);
+    expect(CHATGPT_USE_FILE_INPUT).toBe(false);
+    expect(ATTACH_TARGETS.chatgpt.methodOrder).toEqual(['focused-paste']);
+    expect(ATTACH_TARGETS.chatgpt.enableBackupAction).toBe(false);
+    expect(ATTACH_TARGETS.chatgpt.enableRecoveryAction).toBe(false);
     expect(ATTACH_TARGETS.claude.methodOrder).toEqual([
       'focused-paste',
       'file-input',
       'simulated-paste',
       'drop',
     ]);
+    expect(ATTACH_TARGETS.claude.enableBackupAction).toBe(false);
+    expect(ATTACH_TARGETS.claude.enableRecoveryAction).toBe(false);
     expect(CHATGPT_GATE_STABLE_MS).toBe(250);
     expect(CHATGPT_GATE_QUIET_MS).toBe(250);
     expect(CLAUDE_GATE_STABLE_MS).toBe(500);
@@ -303,13 +310,45 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
       },
       methodsTried: [
         {
+          method: 'file-input',
+          executed: false,
+          touched: false,
+          returnedOk: false,
+          reason: 'no matching image <input type="file"> found',
+          ok: false,
+          startMs: 644,
+          endMs: 644,
+        },
+        {
           method: 'focused-paste',
+          executed: true,
+          touched: true,
           returnedOk: true,
+          reason: 'execCommand-paste-returned-true',
           ok: true,
           startMs: 645.2,
           endMs: 1120.8,
         },
       ],
+      actionLog: [
+        {
+          method: 'focused-paste',
+          reason: 'primary-auto-attach',
+          startMs: 645.2,
+        },
+      ],
+      domSnapshot: {
+        tagName: 'form',
+        role: 'presentation',
+        'data-testid': 'composer-form',
+        'aria-label': 'A very long aria label exceeding forty characters in total length',
+        children: [
+          {
+            tagName: 'img',
+            type: 'button',
+          },
+        ],
+      },
       pasteEvents: [
         {
           targetTag: 'DIV',
@@ -332,9 +371,9 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
         countBefore: 2,
         countAfter: 5,
       },
-      actions: 2,
+      actions: 1,
       totalTimeMs: 4325.9,
-      extensionVersion: '0.10.14',
+      extensionVersion: '1.0.0',
     });
 
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -377,13 +416,45 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
       },
       methodsTried: [
         {
+          method: 'file-input',
+          executed: false,
+          touched: false,
+          returnedOk: false,
+          reason: 'no matching image <input type="file"> found',
+          ok: false,
+          startMs: 644,
+          endMs: 644,
+        },
+        {
           method: 'focused-paste',
+          executed: true,
+          touched: true,
           returnedOk: true,
+          reason: 'execCommand-paste-returned-true',
           ok: true,
           startMs: 645,
           endMs: 1121,
         },
       ],
+      actionLog: [
+        {
+          method: 'focused-paste',
+          reason: 'primary-auto-attach',
+          startMs: 645,
+        },
+      ],
+      domSnapshot: {
+        tagName: 'FORM',
+        role: 'presentation',
+        'data-testid': 'composer-form',
+        'aria-label': 'A very long aria label exceeding forty c',
+        children: [
+          {
+            tagName: 'IMG',
+            type: 'button',
+          },
+        ],
+      },
       pasteEvents: [
         {
           targetTag: 'DIV',
@@ -406,11 +477,50 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
         countBefore: 2,
         countAfter: 5,
       },
-      actions: 2,
+      actions: 1,
       totalTimeMs: 4326,
-      extensionVersion: '0.10.14',
+      extensionVersion: '1.0.0',
     });
     expect(raw).not.toContain('data:image/');
+  });
+
+  it('caps domSnapshot at 60 nodes, depth 6, and strips non-structural attributes', () => {
+    expect(DOM_SNAPSHOT_MAX_NODES).toBe(60);
+    expect(DOM_SNAPSHOT_MAX_DEPTH).toBe(6);
+    expect(DOM_SNAPSHOT_ARIA_LABEL_MAX_CHARS).toBe(40);
+
+    // Depth limit: 8 nested levels -> trimmed at depth 6 (root=0 .. leaf=6)
+    let deepNode: Record<string, unknown> = { tagName: 'span', 'data-testid': 'depth-7' };
+    for (let d = 6; d >= 0; d--) {
+      deepNode = {
+        tagName: 'div',
+        'data-testid': `depth-${d}`,
+        textContent: 'secret text',
+        value: 'secret value',
+        src: 'blob:secret',
+        children: [deepNode],
+      };
+    }
+    const sanitizedDeep = sanitizeDomSnapshot(
+      deepNode as unknown as Parameters<typeof sanitizeDomSnapshot>[0],
+    );
+    const serializedDeep = JSON.stringify(sanitizedDeep);
+    expect(serializedDeep).toContain('depth-6');
+    expect(serializedDeep).not.toContain('depth-7');
+    expect(serializedDeep).not.toContain('secret text');
+    expect(serializedDeep).not.toContain('secret value');
+    expect(serializedDeep).not.toContain('blob:secret');
+
+    // Node count cap: 80 children under root -> max 60 nodes total (1 root + 59 children)
+    const wideTree = {
+      tagName: 'form',
+      children: Array.from({ length: 80 }, (_, idx) => ({
+        tagName: 'div',
+        'data-testid': `child-${idx}`,
+      })),
+    };
+    const sanitizedWide = sanitizeDomSnapshot(wideTree);
+    expect(sanitizedWide?.children?.length).toBe(59);
   });
 
   it('builds 11-point timeline, finds biggestGap skipping nulls and respecting chronological order, and formats TIMELINE line', () => {

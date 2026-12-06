@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   ATTACH_FAILURE_COOLDOWN_MS,
   BACKUP_WAIT_AFTER_FIRST_MS,
+  canRunNextAttachMethod,
   classifyEvidence,
   COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
+  countExecutedAttachActions,
   createLateConfirmationState,
   createTabAttachState,
   decideBackupAction,
@@ -197,6 +199,58 @@ describe('attachPlanner: serialized per-tab state machine {idle, injecting, done
 });
 
 describe('attachPlanner: method chaining & count comparison', () => {
+  it('enforces absolute single-action and touched guards (no second action after touched=true)', () => {
+    // (a) file-input touched page even though returnedOk=false -> focused-paste MUST NOT run
+    expect(
+      canRunNextAttachMethod({ touched: true, returnedOk: false }, 0),
+    ).toEqual({
+      allowed: false,
+      reason: 'blocked: previous method already touched page state',
+    });
+
+    // (b) file-input found no element (touched=false) and guard=0 -> focused-paste may run once
+    expect(
+      canRunNextAttachMethod({ touched: false, returnedOk: false }, 0),
+    ).toEqual({
+      allowed: true,
+      reason: 'previous-method-did-not-touch-page',
+    });
+
+    // (c) absolute window.__drawsearchActionCount guard blocks ANY second action when already >= 1
+    expect(
+      canRunNextAttachMethod({ touched: false, returnedOk: false }, 1),
+    ).toEqual({
+      allowed: false,
+      reason: 'blocked: window.__drawsearchActionCount already reached 1',
+    });
+    expect(canRunNextAttachMethod(null, 1)).toEqual({
+      allowed: false,
+      reason: 'blocked: window.__drawsearchActionCount already reached 1',
+    });
+
+    // (d) actions counts executed methods only (skipped methods with executed=false do not increment)
+    expect(
+      countExecutedAttachActions([
+        { executed: false },
+        { executed: true },
+      ]),
+    ).toBe(1);
+    expect(countExecutedAttachActions([{ executed: false }])).toBe(0);
+
+    // Disabled recovery flag blocks second-chance action
+    expect(
+      decideRecoveryAction({
+        enableRecoveryAction: false,
+        evidenceStatus: 'none',
+        composerReplaced: true,
+        elapsedSinceFirstActionMs: 4200,
+        actionsExecuted: 1,
+        gateProceedWithAction: true,
+        methodOrder: ['focused-paste'],
+      }),
+    ).toEqual({ run: false, reason: 'recovery-disabled' });
+  });
+
   it('never runs another attach method when the previous action returned true', () => {
     expect(mayTryNextAttachMethod('returned-true')).toBe(false);
     expect(mayTryNextAttachMethod('returned-false')).toBe(true);

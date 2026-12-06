@@ -35,6 +35,7 @@ export interface AttachTargetConfig {
   waitTimeoutMs: number;
   detectTimeoutMs: number;
   enableBackupAction?: boolean;
+  enableRecoveryAction?: boolean;
 }
 
 export const CHATGPT_GATE_STABLE_MS = 250;
@@ -44,7 +45,11 @@ export const CLAUDE_GATE_QUIET_MS = 500;
 export const ATTACH_WAIT_TIMEOUT_MS = 4000;
 export const ATTACH_DETECT_TIMEOUT_MS = 2500;
 export const TAB_ATTACH_WINDOW_MS = 20000;
-export const ENABLE_BACKUP_ACTION = true;
+export const ENABLE_BACKUP_ACTION = false;
+export const ENABLE_RECOVERY_ACTION = false;
+// ChatGPT clears/resets <input type="file"> synchronously inside its change handler, making file-input
+// return false even after it already attached the image; use focused-paste only to prevent duplicates.
+export const CHATGPT_USE_FILE_INPUT = false;
 export const CHATGPT_AUTO_ATTACH_VISIBLE = true;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
 export const LEGACY_GOOGLE_LENS_ORIGIN = 'https://lens.google.com/*' as const;
@@ -62,7 +67,9 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     id: 'chatgpt',
     label: 'ChatGPT',
     originPattern: 'https://chatgpt.com/*',
-    methodOrder: ['file-input', 'focused-paste', 'simulated-paste', 'drop'],
+    methodOrder: CHATGPT_USE_FILE_INPUT
+      ? ['file-input', 'focused-paste']
+      : ['focused-paste'],
     // Starting point (UNVERIFIED on live ChatGPT DOM): prefer real #prompt-textarea or ProseMirror in main form, else non-placeholder textarea
     composerSelectors: [
       '#prompt-textarea',
@@ -82,6 +89,7 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
     enableBackupAction: ENABLE_BACKUP_ACTION,
+    enableRecoveryAction: ENABLE_RECOVERY_ACTION,
   },
   claude: {
     id: 'claude',
@@ -104,6 +112,7 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
     enableBackupAction: ENABLE_BACKUP_ACTION,
+    enableRecoveryAction: ENABLE_RECOVERY_ACTION,
   },
 };
 
@@ -380,10 +389,94 @@ export function formatAttachFailureToast(
 
 export interface AttachMethodDebugEntry {
   method: string;
+  executed: boolean;
+  touched: boolean;
   returnedOk: boolean;
+  reason: string;
   ok: boolean;
   startMs: number;
   endMs: number;
+}
+
+export interface ActionLogDebugEntry {
+  method: string;
+  reason: string;
+  startMs: number;
+}
+
+export const DOM_SNAPSHOT_MAX_NODES = 60;
+export const DOM_SNAPSHOT_MAX_DEPTH = 6;
+export const DOM_SNAPSHOT_ARIA_LABEL_MAX_CHARS = 40;
+
+export interface DomSnapshotNode {
+  tagName: string;
+  role?: string | null;
+  type?: string | null;
+  'data-testid'?: string | null;
+  'aria-label'?: string | null;
+  children?: DomSnapshotNode[];
+}
+
+/**
+ * Enforces structural privacy limits on composer container DOM snapshots:
+ * max 60 nodes, max depth 6, strictly tagName/role/type/data-testid/aria-label (<= 40 chars).
+ */
+export function sanitizeDomSnapshot(
+  root: DomSnapshotNode | null | undefined,
+  maxNodes = DOM_SNAPSHOT_MAX_NODES,
+  maxDepth = DOM_SNAPSHOT_MAX_DEPTH,
+  maxAriaLabelChars = DOM_SNAPSHOT_ARIA_LABEL_MAX_CHARS,
+): DomSnapshotNode | null {
+  if (!root || typeof root.tagName !== 'string' || !root.tagName) {
+    return null;
+  }
+
+  let count = 0;
+  const walk = (
+    node: DomSnapshotNode,
+    depth: number,
+  ): DomSnapshotNode | null => {
+    if (count >= maxNodes || depth > maxDepth || !node.tagName) {
+      return null;
+    }
+    count += 1;
+
+    const clean: DomSnapshotNode = {
+      tagName: String(node.tagName).toUpperCase(),
+    };
+    if (typeof node.role === 'string' && node.role.length > 0) {
+      clean.role = node.role;
+    }
+    if (typeof node.type === 'string' && node.type.length > 0) {
+      clean.type = node.type;
+    }
+    if (typeof node['data-testid'] === 'string' && node['data-testid'].length > 0) {
+      clean['data-testid'] = node['data-testid'];
+    }
+    if (typeof node['aria-label'] === 'string' && node['aria-label'].length > 0) {
+      clean['aria-label'] = node['aria-label'].slice(0, maxAriaLabelChars);
+    }
+
+    if (depth < maxDepth && Array.isArray(node.children) && node.children.length > 0) {
+      const cleanChildren: DomSnapshotNode[] = [];
+      for (const child of node.children) {
+        if (count >= maxNodes) {
+          break;
+        }
+        const snappedChild = walk(child, depth + 1);
+        if (snappedChild) {
+          cleanChildren.push(snappedChild);
+        }
+      }
+      if (cleanChildren.length > 0) {
+        clean.children = cleanChildren;
+      }
+    }
+
+    return clean;
+  };
+
+  return walk(root, 0);
 }
 
 export interface PasteEventDebugEntry {
@@ -508,6 +601,8 @@ export interface AttachDebugInfo {
     timeMs: number;
   };
   methodsTried: AttachMethodDebugEntry[];
+  actionLog?: ActionLogDebugEntry[];
+  domSnapshot?: DomSnapshotNode | null;
   pasteEvents: PasteEventDebugEntry[];
   composerScopedEvidence: {
     thumbnailsBefore: number;
@@ -528,11 +623,12 @@ export interface AttachDebugInfo {
 
 /**
  * Formats non-sensitive timing/evidence diagnostics for one-click clipboard copy.
- * Contains no page text and no image bytes/URLs.
+ * Contains no page text, input values, src URLs, or images.
  */
 export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
   const timeline = buildAttachTimeline(info.timeline);
   const biggestGap = findBiggestTimelineGap(timeline);
+  const domSnapshot = sanitizeDomSnapshot(info.domSnapshot);
   return JSON.stringify(
     {
       destination: info.destination,
@@ -554,11 +650,20 @@ export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
       },
       methodsTried: info.methodsTried.map((m) => ({
         method: m.method,
+        executed: Boolean(m.executed),
+        touched: Boolean(m.touched),
         returnedOk: Boolean(m.returnedOk),
+        reason: m.reason,
         ok: Boolean(m.ok),
         startMs: Math.round(m.startMs),
         endMs: Math.round(m.endMs),
       })),
+      actionLog: (info.actionLog ?? []).map((a) => ({
+        method: a.method,
+        reason: a.reason,
+        startMs: Math.round(a.startMs),
+      })),
+      domSnapshot,
       pasteEvents: info.pasteEvents.map((p) => ({
         targetTag: p.targetTag,
         targetId: p.targetId,
