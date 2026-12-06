@@ -88,7 +88,7 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 0.10.14 &middot; Last updated: 2026-12-06</p>
+    <p class="meta">Version 1.0.0 &middot; Last updated: 2026-12-06</p>
 
     <p>
       DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
@@ -112,7 +112,7 @@
         run strictly on-device.
       </li>
       <li>
-        <strong>Local-only clipboard copy:</strong> Clicking <strong>Copy image</strong> (or pressing <code>Ctrl+C</code>) in Image mode, or <strong>Copy text</strong> / <strong>Copy Markdown</strong> in Text mode, writes only to your local clipboard &mdash; nothing is sent anywhere.
+        <strong>Local-only clipboard copy:</strong> Clicking <strong>Copy image</strong> (or pressing <code>Ctrl+C</code>) in Image mode, clicking <strong>Copy text</strong> / <strong>Copy Markdown</strong> in Text mode, or clicking <strong>Copy debug info</strong> on an optional auto-attach status toast (non-sensitive timing and selector diagnostics containing no page text, URLs, or images) writes strictly to your local clipboard &mdash; nothing is sent anywhere.
       </li>
       <li>
         <strong>Preference-only storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to
@@ -136,7 +136,7 @@
         <strong>Image mode &mdash; Search Google:</strong> Copies the cropped selection PNG to your local clipboard as a fallback and opens a temporary extension upload page that submits the image directly to Google Lens (<code>https://lens.google.com/v3/upload</code>) only when you click <strong>Search Google</strong> (the same image-search mechanism used by Chrome's New Tab page). The image is held in browser memory only until the upload starts (or expires after 10 seconds), is never saved to disk or storage, and no script is injected into any Google page.
       </li>
       <li>
-        <strong>Image mode &mdash; Ask Claude / Ask ChatGPT:</strong> Places the cropped selection PNG on your local clipboard and opens <code>https://claude.ai/new</code> or <code>https://chatgpt.com/</code> in a new tab (if you entered an optional question, it is added via <code>?q=&hellip;</code>). Unless you have explicitly granted optional site permission for ChatGPT or Claude in Settings or Onboarding, DrawSearch does not touch those pages at all and you press <code>Ctrl+V</code> yourself. If you opt in for ChatGPT or Claude, DrawSearch runs a small local script on that newly opened tab only after you click Ask or Read with AI, strictly to place the image you selected into the chat input &mdash; and reads nothing from those pages.
+        <strong>Image mode &mdash; Ask ChatGPT / Ask Claude / Read with AI:</strong> Places the cropped selection PNG on your local clipboard and opens <code>https://claude.ai/new</code> or <code>https://chatgpt.com/</code> in a new tab (if you entered an optional question, or clicked <strong>Read with AI</strong>, that prompt is added via <code>?q=&hellip;</code>). Unless you have explicitly granted optional site permission for ChatGPT or Claude in Settings or Onboarding, DrawSearch does not touch those pages at all and you press <code>Ctrl+V</code> yourself. If you opt in for ChatGPT or Claude (auto-attach covers ChatGPT and Claude only), DrawSearch runs a small local script on that newly opened tab only after you click Ask or Read with AI, strictly to place the image you selected into the chat input &mdash; and reads nothing from those pages. Clicking <strong>Copy debug info</strong> on an auto-attach toast writes timing and selector diagnostics only to your local clipboard.
       </li>
       <li>
         <strong>Text mode &mdash; Search Google:</strong> Sends extracted text only when you click in Text mode,
@@ -167,7 +167,7 @@
 
     <h2>5. Contact</h2>
     <p>
-      Questions about this privacy policy? Contact: <strong>[contact@example.com]</strong>
+      Questions about this privacy policy? Contact: <a href="mailto:ayushbardhani0319@gmail.com">ayushbardhani0319@gmail.com</a>
     </p>
   </main>
 </body>

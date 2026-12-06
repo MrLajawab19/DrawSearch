@@ -305,6 +305,27 @@
       [hidden] {
         display: none !important;
       }
+
+      .page-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 4px 4px 0;
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      .page-footer a {
+        color: var(--accent);
+        text-decoration: none;
+        font-weight: 600;
+      }
+
+      .page-footer a:hover {
+        text-decoration: underline;
+      }
     </style>
   </head>
   <body>
@@ -362,7 +383,7 @@
       <section class="card">
         <h2>Auto-attach image (Optional, ChatGPT &amp; Claude)</h2>
         <p>
-          By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (For <strong>Search Google</strong>, DrawSearch copies your image and opens Google so you can press <kbd>Ctrl+V</kbd>.)
+          By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (<strong>Search Google</strong> uploads your selected image to Google Lens when clicked—with no Google site permission needed.)
         </p>
         <div class="attach-list">
           <div id="attach-row-chatgpt" class="attach-row">
@@ -391,6 +412,10 @@
           </div>
         </div>
       </section>
+
+      <footer class="page-footer">
+        <a href="mailto:ayushbardhani0319@gmail.com?subject=DrawSearch%20feedback">Send feedback</a>
+      </footer>
     </main>
 
     <script type="module" src="/src/options/options.ts"></script>

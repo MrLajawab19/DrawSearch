@@ -311,6 +311,28 @@
       [hidden] {
         display: none !important;
       }
+
+      .page-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 4px 4px 0;
+        font-size: 12.5px;
+        color: var(--text-muted);
+      }
+
+      .page-footer a {
+        color: var(--accent);
+        text-decoration: none;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .page-footer a:hover {
+        text-decoration: underline;
+      }
     </style>
   </head>
   <body>
@@ -436,6 +458,11 @@
           <li>Local <code>file://</code> pages unless you enable <strong>Allow access to file URLs</strong> in extension details.</li>
         </ul>
       </section>
+
+      <footer class="page-footer">
+        <span>Not affiliated with or endorsed by Google, OpenAI or Anthropic. Search Google, ChatGPT and Claude are separate third-party services.</span>
+        <a href="mailto:ayushbardhani0319@gmail.com?subject=DrawSearch%20feedback">Send feedback</a>
+      </footer>
     </main>
 
     <script type="module" src="/src/onboarding/onboarding.ts"></script>

@@ -3,7 +3,7 @@
 ## Extension Name
 DrawSearch
 
-## Short Summary (128 / 132 characters max)
+## Short Summary (125 / 132 characters max)
 Draw around any text, code, or error on a tab to extract locally, clean up code, copy, or send to Google, Claude, or ChatGPT.
 
 ## Single Purpose Statement
@@ -20,7 +20,11 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 ### Private by design
 - **100% offline lazy OCR & local analysis:** Selection-type hints, QR code decoding, image contrast/scaling preparation, Tesseract WebAssembly, and English traineddata are all bundled inside the extension and run locally on-device — OCR only runs when you click **Select text**.
 - **No background capture or content storage:** Captures stay strictly in memory while the overlay is open and are cleared as soon as you press `Esc` or close the overlay. Only your default AI preference (Claude or ChatGPT) is saved in `chrome.storage.sync`.
-- **Zero tracking or analytics:** Nothing leaves your device unless you explicitly click an outbound button in Image mode or Text mode (**Copy image**, **Copy text**, and **Copy Markdown** write only to your local clipboard; **Search Google** in Image mode keeps the image in memory only until your click starts the upload).
+- **Zero tracking or analytics:** Nothing leaves your device unless you explicitly click an outbound button in Image mode or Text mode (**Copy image**, **Copy text**, **Copy Markdown**, and **Copy debug info** write only to your local clipboard; **Search Google** in Image mode keeps the image in memory only until your click starts the upload).
+
+### Support & Disclaimer
+- **Contact:** [ayushbardhani0319@gmail.com](mailto:ayushbardhani0319@gmail.com)
+- Not affiliated with or endorsed by Google, OpenAI or Anthropic. Search Google, ChatGPT and Claude are separate third-party services.
 
 ---
 
@@ -36,7 +40,7 @@ DrawSearch turns any text, code block, terminal log, or error message visible on
 `offscreen` is required so DrawSearch can initialize and reuse a local Tesseract.js WebAssembly OCR worker inside a Manifest V3 offscreen document (`chrome.offscreen.Reason.WORKERS`). MV3 service workers cannot directly host long-lived DOM/Web Worker environments for WASM OCR execution, and keeping OCR in a single bundled offscreen document ensures zero remote code and fast repeat captures.
 
 ### `clipboardWrite`
-`clipboardWrite` is required to write cropped selection PNGs only to your local clipboard when clicking `Copy image` (or pressing `Ctrl+C`) in Image mode or when clicking `Ask ChatGPT`, `Ask Claude`, `Search Google`, or `Read with AI`, as well as user-requested text (`Copy text`, `Copy Markdown`) and pre-built prompts (`Ask Claude`, `Ask ChatGPT`, `Explain error` in Text mode) immediately inside explicit user-initiated handlers. DrawSearch never reads or modifies the clipboard without a user action.
+`clipboardWrite` is required to write cropped selection PNGs only to your local clipboard when clicking `Copy image` (or pressing `Ctrl+C`) in Image mode or when clicking `Ask ChatGPT`, `Ask Claude`, `Search Google`, or `Read with AI`, as well as user-requested text (`Copy text`, `Copy Markdown`), pre-built prompts (`Ask Claude`, `Ask ChatGPT`, `Explain error` in Text mode), and non-sensitive auto-attach timing diagnostics (`Copy debug info`, only when clicked) immediately inside explicit user-initiated handlers. DrawSearch never reads or modifies the clipboard without a user action.
 
 ### `storage`
 `storage` (`chrome.storage.sync`) is used solely by the extension Settings page (`options.html`, accessible from right-click toolbar icon -> **Options**) to save and sync the user's single preference: their default AI destination (`Claude` or `ChatGPT`) for the `Enter` key in the optional question box and for **Explain error**. DrawSearch never stores screenshots, cropped images, OCR text, or browsing history in `chrome.storage`.
