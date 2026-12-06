@@ -204,6 +204,21 @@
         color: var(--text-muted);
       }
 
+      .shortcut-warning {
+        margin-top: 10px;
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid var(--warn);
+        border-radius: 10px;
+        padding: 11px 14px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--warn);
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
       .attach-list {
         display: flex;
         flex-direction: column;
@@ -301,6 +316,9 @@
         <div class="shortcut-banner">
           <span>Press <kbd id="active-shortcut">Alt+Shift+S</kbd></span>
           <span>or click the <strong>DrawSearch</strong> icon in your Chrome toolbar.</span>
+        </div>
+        <div id="shortcut-unassigned-notice" class="shortcut-warning hidden" role="alert">
+          Your browser did not assign a shortcut. Open chrome://extensions/shortcuts (or edge://extensions/shortcuts, brave://extensions/shortcuts), find DrawSearch, click the box and press the keys you want. The toolbar icon always works.
         </div>
         <p class="note">
           To customize this shortcut later, open <code>chrome://extensions/shortcuts</code> in Chrome's address bar and update <strong>DrawSearch</strong>. To choose your default AI assistant (Claude or ChatGPT) or view shortcut settings, right-click the DrawSearch toolbar icon and choose <strong>Options</strong> (or open <a href="options.html">Settings</a>).

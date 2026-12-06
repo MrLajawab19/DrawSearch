@@ -172,6 +172,7 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
       ],
       successDetectedMs: 790,
       executeEndMs: 795,
+      readyState: 'interactive',
       totalMs: 795,
     });
 
@@ -186,6 +187,7 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     expect(line).toContain('composerFound=640ms');
     expect(line).toContain('methods=[execCommand-paste:642->790ms(ok)]');
     expect(line).toContain('attachedAt=790ms');
+    expect(line).toContain('readyState=interactive');
   });
 
   it('caps composer wait at 4000ms and builds exact page toasts with actions count', () => {

@@ -397,6 +397,9 @@ function monitorAndAutoAttachTab(
       if (finalResult.methodResults) {
         timings.methodResults = finalResult.methodResults;
       }
+      if (finalResult.readyState) {
+        timings.readyState = finalResult.readyState;
+      }
     }
     console.log(formatAttachTimingSummary(timings));
   };

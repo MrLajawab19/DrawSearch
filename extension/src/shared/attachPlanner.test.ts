@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   ATTACH_FAILURE_COOLDOWN_MS,
+  COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
+  createLateConfirmationState,
   createTabAttachState,
+  detectAttachmentEvidence,
   didAttachmentCountIncrease,
   doesUrlMatchOriginPattern,
   getFailureCooldownRemainingMs,
   handleAttemptSettled,
+  hasComposerHeightGrown,
   isWithinAttachWindow,
+  LATE_CONFIRMATION_WINDOW_MS,
   mayTryNextAttachMethod,
   shouldTriggerOnTabUpdate,
+  stepLateConfirmation,
+  stopLateConfirmation,
 } from './attachPlanner';
 
 describe('attachPlanner: serialized per-tab state machine {idle, injecting, done, failed}', () => {
@@ -187,5 +194,133 @@ describe('attachPlanner: method chaining & count comparison', () => {
     expect(didAttachmentCountIncrease(3, 3)).toBe(false);
     expect(didAttachmentCountIncrease(3, 4)).toBe(true);
     expect(didAttachmentCountIncrease(4, 2)).toBe(false);
+  });
+
+  it('detects composer height growth of at least 24 px cleanly', () => {
+    expect(COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX).toBe(24);
+    expect(hasComposerHeightGrown(48, 48)).toBe(false);
+    expect(hasComposerHeightGrown(48, 71)).toBe(false);
+    expect(hasComposerHeightGrown(48, 72)).toBe(true);
+    expect(hasComposerHeightGrown(48, 120)).toBe(true);
+    expect(hasComposerHeightGrown(null, 120)).toBe(false);
+    expect(hasComposerHeightGrown(48, null)).toBe(false);
+    expect(hasComposerHeightGrown(0, 60)).toBe(false);
+
+    expect(detectAttachmentEvidence(2, 2, 50, 70)).toBeNull();
+    expect(detectAttachmentEvidence(2, 3, 50, 50)).toBe('count');
+    expect(detectAttachmentEvidence(2, 2, 50, 74)).toBe('height');
+    expect(detectAttachmentEvidence(2, 3, 50, 80)).toBe('both');
+  });
+
+  it('tracks late confirmation for early evidence, late evidence, and 8s timeout (never)', () => {
+    expect(LATE_CONFIRMATION_WINDOW_MS).toBe(8000);
+
+    // 1. Evidence early (right after entering late-confirmation window)
+    const earlyState = createLateConfirmationState({
+      startedAtMs: 2500,
+      actionStartedAtMs: 1000,
+      beforeCount: 1,
+      beforeHeightPx: 52,
+    });
+    expect(
+      stepLateConfirmation(earlyState, {
+        afterCount: 2,
+        afterHeightPx: 52,
+        nowMs: 2800,
+      }),
+    ).toEqual({
+      action: 'confirm',
+      elapsedTotalMs: 1800,
+      tookSeconds: 2,
+      evidenceKind: 'count',
+    });
+    expect(earlyState.status).toBe('confirmed');
+    expect(earlyState.firstEvidenceAtMs).toBe(2800);
+    expect(
+      stepLateConfirmation(earlyState, {
+        afterCount: 2,
+        afterHeightPx: 100,
+        nowMs: 11000,
+      }),
+    ).toEqual({ action: 'noop' });
+
+    // 2. Evidence late (via height growth at +7500ms within 8s window)
+    const lateState = createLateConfirmationState({
+      startedAtMs: 3000,
+      actionStartedAtMs: 500,
+      beforeCount: 0,
+      beforeHeightPx: 44,
+    });
+    expect(
+      stepLateConfirmation(lateState, {
+        afterCount: 0,
+        afterHeightPx: 60,
+        nowMs: 7000,
+      }),
+    ).toEqual({ action: 'continue' });
+    expect(
+      stepLateConfirmation(lateState, {
+        afterCount: 0,
+        afterHeightPx: 72,
+        nowMs: 10500,
+      }),
+    ).toEqual({
+      action: 'confirm',
+      elapsedTotalMs: 10000,
+      tookSeconds: 10,
+      evidenceKind: 'height',
+    });
+    expect(lateState.status).toBe('confirmed');
+
+    // 3. Never (times out at +8000ms and stops observing)
+    const neverState = createLateConfirmationState({
+      startedAtMs: 2500,
+      actionStartedAtMs: 0,
+      beforeCount: 3,
+      beforeHeightPx: 60,
+    });
+    expect(
+      stepLateConfirmation(neverState, {
+        afterCount: 3,
+        afterHeightPx: 60,
+        nowMs: 10499,
+      }),
+    ).toEqual({ action: 'continue' });
+    expect(
+      stepLateConfirmation(neverState, {
+        afterCount: 3,
+        afterHeightPx: 60,
+        nowMs: 10500,
+      }),
+    ).toEqual({
+      action: 'timeout',
+      elapsedWindowMs: 8000,
+    });
+    expect(neverState.status).toBe('timed-out');
+    expect(neverState.firstEvidenceAtMs).toBeNull();
+    expect(
+      stepLateConfirmation(neverState, {
+        afterCount: 4,
+        afterHeightPx: 120,
+        nowMs: 11000,
+      }),
+    ).toEqual({ action: 'noop' });
+
+    // 4. Stopped explicitly
+    const stoppedState = createLateConfirmationState({
+      startedAtMs: 0,
+      actionStartedAtMs: 0,
+      beforeCount: 0,
+      beforeHeightPx: 40,
+    });
+    stopLateConfirmation(stoppedState);
+    expect(stoppedState.status).toBe('stopped');
+    expect(
+      stepLateConfirmation(stoppedState, {
+        afterCount: 1,
+        afterHeightPx: 80,
+        nowMs: 500,
+      }),
+    ).toEqual({ action: 'noop' });
   });
 });

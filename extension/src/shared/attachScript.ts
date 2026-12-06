@@ -33,6 +33,7 @@ export interface AttachImageResult {
   actions?: number;
   hasFocus?: boolean;
   activeElementTag?: string | null;
+  readyState?: DocumentReadyState;
   methodResults?: MethodTimingEntry[];
 }
 
@@ -84,6 +85,7 @@ export async function attachImageToPage(
       actions: 0,
       hasFocus: document.hasFocus(),
       activeElementTag: document.activeElement?.tagName ?? null,
+      readyState: document.readyState,
     };
   }
 
@@ -96,8 +98,21 @@ export async function attachImageToPage(
     globalWindow.__drawsearchPendingDataUrl = dataUrl;
   }
 
-  const showToast = (message: string, isSuccess: boolean): void => {
+  const toastWindow = window as unknown as {
+    __drawsearchToastTimerId?: number;
+  };
+
+  const showToast = (
+    message: string,
+    isSuccess: boolean,
+    durationMs = 5000,
+  ): void => {
     try {
+      if (typeof toastWindow.__drawsearchToastTimerId === 'number') {
+        window.clearTimeout(toastWindow.__drawsearchToastTimerId);
+        delete toastWindow.__drawsearchToastTimerId;
+      }
+
       const existingHost = document.getElementById(
         'drawsearch-attach-toast-host',
       );
@@ -139,9 +154,10 @@ export async function attachImageToPage(
       shadow.appendChild(pill);
       (document.body || document.documentElement).appendChild(host);
 
-      window.setTimeout(() => {
+      toastWindow.__drawsearchToastTimerId = window.setTimeout(() => {
+        delete toastWindow.__drawsearchToastTimerId;
         host.remove();
-      }, 5000);
+      }, durationMs);
     } catch {
       // Ignore UI toast failures
     }
@@ -222,11 +238,14 @@ export async function attachImageToPage(
       attempts: 0,
       actions: 0,
       hasFocus: hasFocusNow,
+      readyState: document.readyState,
     };
   }
 
   const composerWaitCapMs = Math.min(config.waitTimeoutMs || 4000, 4000);
   const detectLimitMs = 2500;
+  const lateConfirmationMs = 8000;
+  const minContainerHeightGrowthPx = 24;
 
   const methodResults: MethodTimingEntry[] = [];
   let totalMethodAttempts = 0;
@@ -265,6 +284,7 @@ export async function attachImageToPage(
       actions: actionsExecuted,
       hasFocus: hasFocusNow,
       activeElementTag: document.activeElement?.tagName ?? null,
+      readyState: document.readyState,
       methodResults,
     };
   };
@@ -410,22 +430,112 @@ export async function attachImageToPage(
     return count;
   };
 
-  const waitForDocumentAttachmentIncrease = (
+  const hasVisibleBorderOrBackground = (el: HTMLElement): boolean => {
+    const style = window.getComputedStyle(el);
+    if (style.backgroundImage && style.backgroundImage !== 'none') {
+      return true;
+    }
+    if (
+      style.backgroundColor &&
+      style.backgroundColor !== 'transparent' &&
+      style.backgroundColor !== 'rgba(0, 0, 0, 0)'
+    ) {
+      return true;
+    }
+    const sides = [
+      { w: style.borderTopWidth, s: style.borderTopStyle },
+      { w: style.borderRightWidth, s: style.borderRightStyle },
+      { w: style.borderBottomWidth, s: style.borderBottomStyle },
+      { w: style.borderLeftWidth, s: style.borderLeftStyle },
+    ];
+    for (const side of sides) {
+      if (side.s && side.s !== 'none' && side.s !== 'hidden') {
+        const px = parseFloat(side.w);
+        if (Number.isFinite(px) && px > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const findComposerContainer = (targetEl: Element | null): HTMLElement | null => {
+    if (!targetEl) {
+      return null;
+    }
+    const nearestForm = targetEl.closest?.('form');
+    if (nearestForm instanceof HTMLElement) {
+      return nearestForm;
+    }
+    let cur = targetEl.parentElement;
+    for (let level = 0; level < 4 && cur; level++) {
+      if (hasVisibleBorderOrBackground(cur)) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return targetEl instanceof HTMLElement ? targetEl : null;
+  };
+
+  const measureContainerHeight = (el: HTMLElement | null): number | null => {
+    if (!el || !el.isConnected) {
+      return null;
+    }
+    const h = el.getBoundingClientRect().height;
+    return Number.isFinite(h) && h > 0 ? Math.round(h) : null;
+  };
+
+  const getActiveContainer = (initialContainer: HTMLElement | null): HTMLElement | null => {
+    if (initialContainer && initialContainer.isConnected) {
+      return initialContainer;
+    }
+    const fallbackEl =
+      findVisibleComposerBySelector()?.el ||
+      findLargestVisibleEditableElement() ||
+      document.activeElement;
+    return findComposerContainer(fallbackEl);
+  };
+
+  const hasHeightGrownEvidence = (
+    baselineHeight: number | null,
+    currentHeight: number | null,
+  ): boolean => {
+    if (
+      baselineHeight === null ||
+      currentHeight === null ||
+      baselineHeight <= 0 ||
+      currentHeight <= 0
+    ) {
+      return false;
+    }
+    return currentHeight - baselineHeight >= minContainerHeightGrowthPx;
+  };
+
+  const waitForAttachmentEvidence = (
     baselineCount: number,
+    baselineHeight: number | null,
+    initialContainer: HTMLElement | null,
     timeoutMs: number,
-  ): Promise<boolean> => {
-    if (countDocumentAttachments() > baselineCount) {
-      return Promise.resolve(true);
+  ): Promise<{ detected: boolean; firstEvidenceMs: number | null }> => {
+    const initialAfterHeight = measureContainerHeight(
+      getActiveContainer(initialContainer),
+    );
+    if (
+      countDocumentAttachments() > baselineCount ||
+      hasHeightGrownEvidence(baselineHeight, initialAfterHeight)
+    ) {
+      return Promise.resolve({ detected: true, firstEvidenceMs: elapsed() });
     }
 
     const observeRoot = document.documentElement || document.body;
     if (!observeRoot) {
-      return Promise.resolve(false);
+      return Promise.resolve({ detected: false, firstEvidenceMs: null });
     }
 
     return new Promise((resolve) => {
       let settled = false;
       let observer: MutationObserver | null = null;
+      let pollId: number | null = null;
       let timerId: number | null = null;
 
       const finish = (detected: boolean) => {
@@ -434,14 +544,27 @@ export async function attachImageToPage(
         }
         settled = true;
         observer?.disconnect();
+        if (pollId !== null) {
+          window.clearInterval(pollId);
+        }
         if (timerId !== null) {
           window.clearTimeout(timerId);
         }
-        resolve(detected);
+        resolve({
+          detected,
+          firstEvidenceMs: detected ? elapsed() : null,
+        });
       };
 
       const check = () => {
-        if (countDocumentAttachments() > baselineCount) {
+        const afterCount = countDocumentAttachments();
+        const afterHeight = measureContainerHeight(
+          getActiveContainer(initialContainer),
+        );
+        if (
+          afterCount > baselineCount ||
+          hasHeightGrownEvidence(baselineHeight, afterHeight)
+        ) {
           finish(true);
         }
       };
@@ -454,6 +577,7 @@ export async function attachImageToPage(
           attributes: true,
         });
       }
+      pollId = window.setInterval(check, 250);
       timerId = window.setTimeout(() => finish(false), timeoutMs);
     });
   };
@@ -515,65 +639,262 @@ export async function attachImageToPage(
     return dt;
   };
 
-  const succeed = (
-    method: AttachImageResult['method'],
-    beforeCount: number,
-  ): AttachImageResult => {
+  const logAttachDiag = (params: {
+    method: AttachImageResult['method'];
+    readyState: DocumentReadyState;
+    hasFocus: boolean;
+    activeElementTag: string | null;
+    beforeHeight: number | null;
+    afterHeight: number | null;
+    beforeCount: number;
+    afterCount: number;
+    firstEvidenceMs: number | null;
+  }): void => {
+    console.log('[DrawSearch][attach][diag]', {
+      method: params.method,
+      readyState: params.readyState,
+      hasFocus: params.hasFocus,
+      activeElementTag: params.activeElementTag,
+      composerHeightBefore: params.beforeHeight,
+      composerHeightAfter: params.afterHeight,
+      evidenceCountBefore: params.beforeCount,
+      evidenceCountAfter: params.afterCount,
+      evidenceFirstAppearedMs:
+        typeof params.firstEvidenceMs === 'number'
+          ? Math.round(params.firstEvidenceMs)
+          : 'never',
+    });
+  };
+
+  const startLateConfirmationWatcher = (params: {
+    method: AttachImageResult['method'];
+    readyState: DocumentReadyState;
+    hasFocus: boolean;
+    activeElementTag: string | null;
+    beforeCount: number;
+    beforeHeight: number | null;
+    initialContainer: HTMLElement | null;
+    actionElapsedMs: number;
+  }): void => {
+    const observeRoot = document.documentElement || document.body;
+    let settled = false;
+    let observer: MutationObserver | null = null;
+    let pollId: number | null = null;
+    let timerId: number | null = null;
+
+    const cleanup = () => {
+      observer?.disconnect();
+      observer = null;
+      if (pollId !== null) {
+        window.clearInterval(pollId);
+        pollId = null;
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const confirmLate = (afterCount: number, afterHeight: number | null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      const firstEvidenceMs = elapsed();
+      const sinceActionMs = Math.max(0, firstEvidenceMs - params.actionElapsedMs);
+      const tookSeconds = Math.max(1, Math.round(sinceActionMs / 1000));
+      setLockStateOnExit('done');
+      logAttachDiag({
+        method: params.method,
+        readyState: params.readyState,
+        hasFocus: params.hasFocus,
+        activeElementTag: params.activeElementTag,
+        beforeHeight: params.beforeHeight,
+        afterHeight,
+        beforeCount: params.beforeCount,
+        afterCount,
+        firstEvidenceMs,
+      });
+      showToast(`DrawSearch: image attached (took ${tookSeconds} s)`, true, 5000);
+    };
+
+    const timeoutLate = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      const afterCount = countDocumentAttachments();
+      const afterHeight = measureContainerHeight(
+        getActiveContainer(params.initialContainer),
+      );
+      logAttachDiag({
+        method: params.method,
+        readyState: params.readyState,
+        hasFocus: params.hasFocus,
+        activeElementTag: params.activeElementTag,
+        beforeHeight: params.beforeHeight,
+        afterHeight,
+        beforeCount: params.beforeCount,
+        afterCount,
+        firstEvidenceMs: null,
+      });
+      showToast(
+        'Image copied. If it is not in the chat box, click the box and press Ctrl+V.',
+        false,
+        6000,
+      );
+    };
+
+    const check = () => {
+      const afterCount = countDocumentAttachments();
+      const afterHeight = measureContainerHeight(
+        getActiveContainer(params.initialContainer),
+      );
+      if (
+        afterCount > params.beforeCount ||
+        hasHeightGrownEvidence(params.beforeHeight, afterHeight)
+      ) {
+        confirmLate(afterCount, afterHeight);
+      }
+    };
+
+    if (observeRoot && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(check);
+      observer.observe(observeRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+      });
+    }
+    pollId = window.setInterval(check, 500);
+    timerId = window.setTimeout(timeoutLate, lateConfirmationMs);
+    check();
+  };
+
+  const succeed = (params: {
+    method: AttachImageResult['method'];
+    readyState: DocumentReadyState;
+    hasFocus: boolean;
+    activeElementTag: string | null;
+    beforeCount: number;
+    beforeHeight: number | null;
+    initialContainer: HTMLElement | null;
+    firstEvidenceMs: number | null;
+  }): AttachImageResult => {
     const totalMs = elapsed();
     const readyMs = pageReadyMs ?? totalMs;
     setLockStateOnExit('done');
     const afterCount = countDocumentAttachments();
+    const afterHeight = measureContainerHeight(
+      getActiveContainer(params.initialContainer),
+    );
+    logAttachDiag({
+      method: params.method,
+      readyState: params.readyState,
+      hasFocus: params.hasFocus,
+      activeElementTag: params.activeElementTag,
+      beforeHeight: params.beforeHeight,
+      afterHeight,
+      beforeCount: params.beforeCount,
+      afterCount,
+      firstEvidenceMs: params.firstEvidenceMs ?? totalMs,
+    });
     tlog('success detected', {
-      method,
+      method: params.method,
       totalMs,
       pageReadyMs: readyMs,
-      beforeCount,
+      beforeCount: params.beforeCount,
       afterCount,
+      beforeHeight: params.beforeHeight,
+      afterHeight,
       actions: actionsExecuted,
-      hasFocus: document.hasFocus(),
+      hasFocus: params.hasFocus,
+      readyState: params.readyState,
     });
     showToast(
-      `DrawSearch: attached via ${method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
+      `DrawSearch: attached via ${params.method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
       true,
     );
     return {
       ok: true,
-      method,
+      method: params.method,
       composerFoundMs: readyMs,
       successDetectedMs: totalMs,
       attempts: totalMethodAttempts,
       actions: actionsExecuted,
-      hasFocus: document.hasFocus(),
-      activeElementTag: document.activeElement?.tagName ?? null,
+      hasFocus: params.hasFocus,
+      activeElementTag: params.activeElementTag,
+      readyState: params.readyState,
       methodResults,
     };
   };
 
-  const maybeAttached = (
-    method: AttachImageResult['method'],
-    beforeCount: number,
-  ): AttachImageResult => {
+  const maybeAttached = (params: {
+    method: AttachImageResult['method'];
+    readyState: DocumentReadyState;
+    hasFocus: boolean;
+    activeElementTag: string | null;
+    beforeCount: number;
+    beforeHeight: number | null;
+    initialContainer: HTMLElement | null;
+    actionElapsedMs: number;
+  }): AttachImageResult => {
     const totalMs = elapsed();
     const readyMs = pageReadyMs ?? totalMs;
     setLockStateOnExit('maybe-done');
+    const afterCount = countDocumentAttachments();
+    const afterHeight = measureContainerHeight(
+      getActiveContainer(params.initialContainer),
+    );
+    logAttachDiag({
+      method: params.method,
+      readyState: params.readyState,
+      hasFocus: params.hasFocus,
+      activeElementTag: params.activeElementTag,
+      beforeHeight: params.beforeHeight,
+      afterHeight,
+      beforeCount: params.beforeCount,
+      afterCount,
+      firstEvidenceMs: null,
+    });
     alog(
-      `method="${method}" action returned true; no count increase after ${detectLimitMs}ms -> maybe-done (stopping without running another method)`,
-      { beforeCount, afterCount: countDocumentAttachments(), actions: actionsExecuted },
+      `method="${params.method}" action returned true; no evidence after ${detectLimitMs}ms -> maybe-done (watching ${lateConfirmationMs}ms with no new actions)`,
+      {
+        beforeCount: params.beforeCount,
+        afterCount,
+        beforeHeight: params.beforeHeight,
+        afterHeight,
+        actions: actionsExecuted,
+      },
     );
     showToast(
       `DrawSearch: image sent to the chat box. If it is missing, press Ctrl+V. (${Math.round(totalMs)} ms, page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
       true,
+      lateConfirmationMs + 2000,
     );
+    startLateConfirmationWatcher({
+      method: params.method,
+      readyState: params.readyState,
+      hasFocus: params.hasFocus,
+      activeElementTag: params.activeElementTag,
+      beforeCount: params.beforeCount,
+      beforeHeight: params.beforeHeight,
+      initialContainer: params.initialContainer,
+      actionElapsedMs: params.actionElapsedMs,
+    });
     return {
       ok: true,
       maybeAttached: true,
-      method,
+      method: params.method,
       reason: 'maybe attached: action returned true without DOM confirmation',
       composerFoundMs: readyMs,
       attempts: totalMethodAttempts,
       actions: actionsExecuted,
-      hasFocus: document.hasFocus(),
-      activeElementTag: document.activeElement?.tagName ?? null,
+      hasFocus: params.hasFocus,
+      activeElementTag: params.activeElementTag,
+      readyState: params.readyState,
       methodResults,
     };
   };
@@ -582,20 +903,30 @@ export async function attachImageToPage(
 
   /**
    * Executes one attach action, counts it, logs its return value, and waits up to 2500ms
-   * document-wide when it returns true. Never runs another method if the action returned true.
+   * for DOM or height evidence when it returns true. Never runs another method if the action returned true.
    */
   const runSingleAction = async (
     methodName: AttachImageResult['method'],
     executeFn: () => boolean,
+    targetEl: Element | null = null,
   ): Promise<AttachImageResult | null> => {
     const beforeCount = countDocumentAttachments();
+    const initialContainer = findComposerContainer(
+      targetEl || document.activeElement,
+    );
+    const beforeHeight = measureContainerHeight(initialContainer);
+    const actionReadyState = document.readyState;
+    const actionHasFocus = document.hasFocus();
+    const actionActiveTag = document.activeElement?.tagName ?? null;
     totalMethodAttempts += 1;
     const mStart = elapsed();
 
     tlog(`method start: ${methodName}`, {
       beforeCount,
-      hasFocus: document.hasFocus(),
-      activeElementTag: document.activeElement?.tagName ?? null,
+      beforeHeight,
+      readyState: actionReadyState,
+      hasFocus: actionHasFocus,
+      activeElementTag: actionActiveTag,
     });
 
     let returnedOk = false;
@@ -612,6 +943,17 @@ export async function attachImageToPage(
         endMs: mEnd,
         ok: false,
       });
+      logAttachDiag({
+        method: methodName,
+        readyState: actionReadyState,
+        hasFocus: actionHasFocus,
+        activeElementTag: actionActiveTag,
+        beforeHeight,
+        afterHeight: measureContainerHeight(getActiveContainer(initialContainer)),
+        beforeCount,
+        afterCount: countDocumentAttachments(),
+        firstEvidenceMs: null,
+      });
       alog(`action method=${methodName} threw=${msg} actions=${actionsExecuted}`);
       failures.push(`${methodName}: ${msg}`);
       return null;
@@ -625,6 +967,17 @@ export async function attachImageToPage(
         endMs: mEnd,
         ok: false,
       });
+      logAttachDiag({
+        method: methodName,
+        readyState: actionReadyState,
+        hasFocus: actionHasFocus,
+        activeElementTag: actionActiveTag,
+        beforeHeight,
+        afterHeight: measureContainerHeight(getActiveContainer(initialContainer)),
+        beforeCount,
+        afterCount: countDocumentAttachments(),
+        firstEvidenceMs: null,
+      });
       tlog(`method end: ${methodName}`, {
         ok: false,
         returnedOk: false,
@@ -634,8 +987,10 @@ export async function attachImageToPage(
       return null;
     }
 
-    const attached = await waitForDocumentAttachmentIncrease(
+    const evidence = await waitForAttachmentEvidence(
       beforeCount,
+      beforeHeight,
+      initialContainer,
       detectLimitMs,
     );
     const mEnd = elapsed();
@@ -643,20 +998,38 @@ export async function attachImageToPage(
       method: methodName,
       startMs: mStart,
       endMs: mEnd,
-      ok: attached,
+      ok: evidence.detected,
     });
     tlog(`method end: ${methodName}`, {
-      ok: attached,
+      ok: evidence.detected,
       returnedOk: true,
       durationMs: mEnd - mStart,
     });
 
-    if (attached) {
-      return succeed(methodName, beforeCount);
+    if (evidence.detected) {
+      return succeed({
+        method: methodName,
+        readyState: actionReadyState,
+        hasFocus: actionHasFocus,
+        activeElementTag: actionActiveTag,
+        beforeCount,
+        beforeHeight,
+        initialContainer,
+        firstEvidenceMs: evidence.firstEvidenceMs,
+      });
     }
 
     // Action returned true, nothing detected after 2500ms -> maybe-attached; never run another method
-    return maybeAttached(methodName, beforeCount);
+    return maybeAttached({
+      method: methodName,
+      readyState: actionReadyState,
+      hasFocus: actionHasFocus,
+      activeElementTag: actionActiveTag,
+      beforeCount,
+      beforeHeight,
+      initialContainer,
+      actionElapsedMs: mStart,
+    });
   };
 
   /**
@@ -748,10 +1121,14 @@ export async function attachImageToPage(
     if (targetEl && !skipExecCommandOnTarget) {
       const methodName: AttachImageResult['method'] =
         methodLabelPrefix || 'execCommand-paste';
-      const pasteRes = await runSingleAction(methodName, () => {
-        focusAndPlaceCaret(targetEl);
-        return document.execCommand('paste');
-      });
+      const pasteRes = await runSingleAction(
+        methodName,
+        () => {
+          focusAndPlaceCaret(targetEl);
+          return document.execCommand('paste');
+        },
+        targetEl,
+      );
       if (pasteRes) {
         return pasteRes;
       }
@@ -761,12 +1138,16 @@ export async function attachImageToPage(
     if (fileInputEl) {
       const dt = buildDataTransfer();
       if (dt) {
-        const fileRes = await runSingleAction('file-input', () => {
-          fileInputEl.files = dt.files;
-          fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
-          fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
-          return (fileInputEl.files?.length ?? 0) > 0;
-        });
+        const fileRes = await runSingleAction(
+          'file-input',
+          () => {
+            fileInputEl.files = dt.files;
+            fileInputEl.dispatchEvent(new Event('input', { bubbles: true }));
+            fileInputEl.dispatchEvent(new Event('change', { bubbles: true }));
+            return (fileInputEl.files?.length ?? 0) > 0;
+          },
+          fileInputEl,
+        );
         if (fileRes) {
           return fileRes;
         }
@@ -776,25 +1157,29 @@ export async function attachImageToPage(
     if (targetEl) {
       const dt = buildDataTransfer();
       if (dt) {
-        const simRes = await runSingleAction('simulated-paste', () => {
-          focusAndPlaceCaret(targetEl);
-          let pasteEvent: ClipboardEvent;
-          try {
-            pasteEvent = new ClipboardEvent('paste', {
-              bubbles: true,
-              cancelable: true,
-              clipboardData: dt,
-            });
-          } catch {
-            pasteEvent = new ClipboardEvent('paste', {
-              bubbles: true,
-              cancelable: true,
-            });
-            Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
-          }
-          targetEl.dispatchEvent(pasteEvent);
-          return true;
-        });
+        const simRes = await runSingleAction(
+          'simulated-paste',
+          () => {
+            focusAndPlaceCaret(targetEl);
+            let pasteEvent: ClipboardEvent;
+            try {
+              pasteEvent = new ClipboardEvent('paste', {
+                bubbles: true,
+                cancelable: true,
+                clipboardData: dt,
+              });
+            } catch {
+              pasteEvent = new ClipboardEvent('paste', {
+                bubbles: true,
+                cancelable: true,
+              });
+              Object.defineProperty(pasteEvent, 'clipboardData', { value: dt });
+            }
+            targetEl.dispatchEvent(pasteEvent);
+            return true;
+          },
+          targetEl,
+        );
         if (simRes) {
           return simRes;
         }
@@ -805,26 +1190,30 @@ export async function attachImageToPage(
       const dt = buildDataTransfer();
       if (dt) {
         const dropTarget = targetEl.closest?.('form') || targetEl;
-        const dropRes = await runSingleAction('drop', () => {
-          for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
-            let dragEvent: DragEvent;
-            try {
-              dragEvent = new DragEvent(evtType, {
-                bubbles: true,
-                cancelable: true,
-                dataTransfer: dt,
-              });
-            } catch {
-              dragEvent = new DragEvent(evtType, {
-                bubbles: true,
-                cancelable: true,
-              });
-              Object.defineProperty(dragEvent, 'dataTransfer', { value: dt });
+        const dropRes = await runSingleAction(
+          'drop',
+          () => {
+            for (const evtType of ['dragenter', 'dragover', 'drop'] as const) {
+              let dragEvent: DragEvent;
+              try {
+                dragEvent = new DragEvent(evtType, {
+                  bubbles: true,
+                  cancelable: true,
+                  dataTransfer: dt,
+                });
+              } catch {
+                dragEvent = new DragEvent(evtType, {
+                  bubbles: true,
+                  cancelable: true,
+                });
+                Object.defineProperty(dragEvent, 'dataTransfer', { value: dt });
+              }
+              dropTarget.dispatchEvent(dragEvent);
             }
-            dropTarget.dispatchEvent(dragEvent);
-          }
-          return true;
-        });
+            return true;
+          },
+          dropTarget,
+        );
         if (dropRes) {
           return dropRes;
         }
@@ -840,8 +1229,10 @@ export async function attachImageToPage(
   if (outcome.kind === 'focused') {
     pageReadyMs = elapsed();
     if (isEditableElement(document.activeElement)) {
-      const focusedRes = await runSingleAction('focused-paste', () =>
-        document.execCommand('paste'),
+      const focusedRes = await runSingleAction(
+        'focused-paste',
+        () => document.execCommand('paste'),
+        document.activeElement,
       );
       if (focusedRes) {
         return focusedRes;
@@ -872,8 +1263,10 @@ export async function attachImageToPage(
 
     let skippedActivePaste = false;
     if (isEditableElement(document.activeElement)) {
-      const focusedRes = await runSingleAction('focused-paste', () =>
-        document.execCommand('paste'),
+      const focusedRes = await runSingleAction(
+        'focused-paste',
+        () => document.execCommand('paste'),
+        document.activeElement,
       );
       if (focusedRes) {
         return focusedRes;
@@ -900,8 +1293,10 @@ export async function attachImageToPage(
 
   if (isEditableElement(document.activeElement)) {
     pageReadyMs = elapsed();
-    const lateFocusedRes = await runSingleAction('focused-paste', () =>
-      document.execCommand('paste'),
+    const lateFocusedRes = await runSingleAction(
+      'focused-paste',
+      () => document.execCommand('paste'),
+      document.activeElement,
     );
     if (lateFocusedRes) {
       return lateFocusedRes;

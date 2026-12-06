@@ -7,6 +7,9 @@ export type TabAttachStatus = 'idle' | 'injecting' | 'done' | 'failed';
 
 export const ATTACH_FAILURE_COOLDOWN_MS = 300;
 export const IN_PAGE_DETECT_TIMEOUT_MS = 2500;
+export const LATE_CONFIRMATION_WINDOW_MS = 8000;
+export const COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX = 24;
+export const COMPOSER_ANCESTOR_MAX_LEVELS = 4;
 
 export interface TabAttachState {
   tabId: number;
@@ -232,4 +235,149 @@ export function didAttachmentCountIncrease(
   afterCount: number,
 ): boolean {
   return afterCount > beforeCount;
+}
+
+/**
+ * Selector-free visual evidence check: returns true when the composer container's
+ * bounding height increased by at least 24 px compared to before the attach action.
+ */
+export function hasComposerHeightGrown(
+  beforeHeightPx: number | null | undefined,
+  afterHeightPx: number | null | undefined,
+  minGrowthPx = COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
+): boolean {
+  if (
+    typeof beforeHeightPx !== 'number' ||
+    typeof afterHeightPx !== 'number' ||
+    !Number.isFinite(beforeHeightPx) ||
+    !Number.isFinite(afterHeightPx) ||
+    beforeHeightPx <= 0 ||
+    afterHeightPx <= 0
+  ) {
+    return false;
+  }
+  return afterHeightPx - beforeHeightPx >= minGrowthPx;
+}
+
+export type AttachmentEvidenceKind = 'count' | 'height' | 'both';
+
+export function detectAttachmentEvidence(
+  beforeCount: number,
+  afterCount: number,
+  beforeHeightPx: number | null | undefined,
+  afterHeightPx: number | null | undefined,
+  minGrowthPx = COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
+): AttachmentEvidenceKind | null {
+  const countGrown = didAttachmentCountIncrease(beforeCount, afterCount);
+  const heightGrown = hasComposerHeightGrown(
+    beforeHeightPx,
+    afterHeightPx,
+    minGrowthPx,
+  );
+  if (countGrown && heightGrown) {
+    return 'both';
+  }
+  if (countGrown) {
+    return 'count';
+  }
+  if (heightGrown) {
+    return 'height';
+  }
+  return null;
+}
+
+export type LateConfirmationStatus = 'watching' | 'confirmed' | 'timed-out' | 'stopped';
+
+export interface LateConfirmationState {
+  status: LateConfirmationStatus;
+  startedAtMs: number;
+  actionStartedAtMs: number;
+  windowMs: number;
+  beforeCount: number;
+  beforeHeightPx: number | null;
+  firstEvidenceAtMs: number | null;
+  evidenceKind: AttachmentEvidenceKind | null;
+}
+
+export type LateConfirmationDecision =
+  | { action: 'continue' }
+  | {
+      action: 'confirm';
+      elapsedTotalMs: number;
+      tookSeconds: number;
+      evidenceKind: AttachmentEvidenceKind;
+    }
+  | { action: 'timeout'; elapsedWindowMs: number }
+  | { action: 'noop' };
+
+export function createLateConfirmationState(params: {
+  startedAtMs: number;
+  actionStartedAtMs: number;
+  windowMs?: number;
+  beforeCount: number;
+  beforeHeightPx: number | null;
+}): LateConfirmationState {
+  return {
+    status: 'watching',
+    startedAtMs: params.startedAtMs,
+    actionStartedAtMs: params.actionStartedAtMs,
+    windowMs: params.windowMs ?? LATE_CONFIRMATION_WINDOW_MS,
+    beforeCount: params.beforeCount,
+    beforeHeightPx: params.beforeHeightPx,
+    firstEvidenceAtMs: null,
+    evidenceKind: null,
+  };
+}
+
+export function stepLateConfirmation(
+  state: LateConfirmationState,
+  check: {
+    afterCount: number;
+    afterHeightPx: number | null;
+    nowMs: number;
+    minGrowthPx?: number;
+  },
+): LateConfirmationDecision {
+  if (state.status !== 'watching') {
+    return { action: 'noop' };
+  }
+
+  const evidenceKind = detectAttachmentEvidence(
+    state.beforeCount,
+    check.afterCount,
+    state.beforeHeightPx,
+    check.afterHeightPx,
+    check.minGrowthPx ?? COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
+  );
+
+  if (evidenceKind !== null) {
+    state.status = 'confirmed';
+    state.firstEvidenceAtMs = check.nowMs;
+    state.evidenceKind = evidenceKind;
+    const elapsedTotalMs = Math.max(0, check.nowMs - state.actionStartedAtMs);
+    const tookSeconds = Math.max(1, Math.round(elapsedTotalMs / 1000));
+    return {
+      action: 'confirm',
+      elapsedTotalMs,
+      tookSeconds,
+      evidenceKind,
+    };
+  }
+
+  const elapsedWindowMs = check.nowMs - state.startedAtMs;
+  if (elapsedWindowMs >= state.windowMs) {
+    state.status = 'timed-out';
+    return {
+      action: 'timeout',
+      elapsedWindowMs,
+    };
+  }
+
+  return { action: 'continue' };
+}
+
+export function stopLateConfirmation(state: LateConfirmationState): void {
+  if (state.status === 'watching') {
+    state.status = 'stopped';
+  }
 }

@@ -238,6 +238,7 @@ export interface AttachStageTimings {
     ok: boolean;
   }>;
   successDetectedMs?: number;
+  readyState?: string;
   totalMs: number;
 }
 
@@ -284,6 +285,9 @@ export function formatAttachTimingSummary(summary: AttachStageTimings): string {
   }
   if (typeof summary.executeEndMs === 'number') {
     parts.push(`injectEnd=${Math.round(summary.executeEndMs)}ms`);
+  }
+  if (summary.readyState) {
+    parts.push(`readyState=${summary.readyState}`);
   }
 
   return `[DrawSearch][attach][t] SUMMARY ${parts.join(' ')}`;

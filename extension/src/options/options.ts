@@ -1,23 +1,38 @@
 import { initAutoAttachPermissionsUi } from '../shared/autoAttachUi';
 import { type AiDestinationId } from '../shared/destinations';
-import { resolveCaptureShortcut } from '../shared/onboarding';
+import {
+  detectShortcutsPageUrl,
+  isCaptureShortcutAssigned,
+  resolveCaptureShortcut,
+  UNASSIGNED_SHORTCUT_NOTICE,
+} from '../shared/onboarding';
 import {
   loadDefaultAiDestination,
   normalizeAiDestination,
   saveDefaultAiDestination,
 } from '../shared/settings';
 
-const SHORTCUTS_PAGE_URL = 'chrome://extensions/shortcuts';
-
 async function loadShortcutDisplay(): Promise<void> {
   const shortcutEl = document.getElementById('current-shortcut');
-  if (!shortcutEl || !chrome?.commands?.getAll) {
+  const unassignedNoticeEl = document.getElementById(
+    'shortcut-unassigned-notice',
+  );
+  if ((!shortcutEl && !unassignedNoticeEl) || !chrome?.commands?.getAll) {
     return;
   }
 
   try {
     const commands = await chrome.commands.getAll();
-    shortcutEl.textContent = resolveCaptureShortcut(commands);
+    if (shortcutEl) {
+      shortcutEl.textContent = resolveCaptureShortcut(commands);
+    }
+    if (unassignedNoticeEl) {
+      unassignedNoticeEl.textContent = UNASSIGNED_SHORTCUT_NOTICE;
+      unassignedNoticeEl.classList.toggle(
+        'hidden',
+        isCaptureShortcutAssigned(commands),
+      );
+    }
   } catch (err) {
     console.warn('[DrawSearch Options] Failed to read commands:', err);
   }
@@ -56,14 +71,19 @@ async function initDefaultAiSelector(): Promise<void> {
 function initShortcutButton(): void {
   const changeBtn = document.getElementById('change-shortcut-btn');
   const fallbackBox = document.getElementById('shortcut-fallback');
+  const fallbackUrlEl = document.getElementById('shortcut-fallback-url');
   if (!changeBtn) {
     return;
   }
 
   changeBtn.addEventListener('click', () => {
     void (async () => {
+      const shortcutsUrl = await detectShortcutsPageUrl();
+      if (fallbackUrlEl) {
+        fallbackUrlEl.textContent = shortcutsUrl;
+      }
       try {
-        await chrome.tabs.create({ url: SHORTCUTS_PAGE_URL });
+        await chrome.tabs.create({ url: shortcutsUrl });
         fallbackBox?.classList.add('hidden');
       } catch (err) {
         console.warn('[DrawSearch Options] Could not open shortcuts tab:', err);

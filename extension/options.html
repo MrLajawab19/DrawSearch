@@ -153,6 +153,25 @@
         color: var(--text-muted);
       }
 
+      .shortcut-warning {
+        margin-top: 10px;
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid #d97706;
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 13px;
+        font-weight: 500;
+        color: #b45309;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .shortcut-warning {
+          border-color: #fbbf24;
+          color: #fbbf24;
+        }
+      }
+
+      .hidden,
       .fallback-box.hidden {
         display: none;
       }
@@ -278,9 +297,12 @@
         <p>
           Chrome only lets users change extension shortcuts on its own shortcuts page.
         </p>
+        <div id="shortcut-unassigned-notice" class="shortcut-warning hidden" role="alert">
+          Your browser did not assign a shortcut. Open chrome://extensions/shortcuts (or edge://extensions/shortcuts, brave://extensions/shortcuts), find DrawSearch, click the box and press the keys you want. The toolbar icon always works.
+        </div>
         <div id="shortcut-fallback" class="fallback-box hidden">
-          Could not open Chrome's shortcuts tab automatically. Copy and paste this address into Chrome's address bar:
-          <code>chrome://extensions/shortcuts</code>
+          Could not open your browser's shortcuts tab automatically. Copy and paste this address into the address bar:
+          <code id="shortcut-fallback-url">chrome://extensions/shortcuts</code>
         </div>
       </section>
 
