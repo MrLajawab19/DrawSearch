@@ -13,6 +13,7 @@ export const COMPOSER_ANCESTOR_MAX_LEVELS = 4;
 export const READINESS_QUIET_PERIOD_MS = 500;
 export const READINESS_STABLE_CANDIDATE_MS = 500;
 export const READINESS_GATE_CAP_MS = 6000;
+export const GATE_FALLBACK_TIMER_MAX_MS = 100;
 export const RECOVERY_CHECK_DELAY_MS = 4000;
 export const BACKUP_WAIT_AFTER_FIRST_MS = 6000;
 export const MAX_ACTIONS_PER_DOCUMENT = 2;
@@ -471,6 +472,9 @@ export interface ReadinessGateInput {
   sameNodeStableMs?: number;
   sinceInjectionMs: number;
   quietMs: number;
+  requiredStableMs?: number;
+  requiredQuietMs?: number;
+  capMs?: number;
 }
 
 export type ReadinessGateReason =
@@ -525,13 +529,17 @@ export function isInitializedEditorDescriptor(
 export function evaluateReadinessGate(
   input: ReadinessGateInput,
 ): ReadinessGateDecision {
+  const requiredStableMs =
+    input.requiredStableMs ?? READINESS_STABLE_CANDIDATE_MS;
+  const requiredQuietMs = input.requiredQuietMs ?? READINESS_QUIET_PERIOD_MS;
+  const capMs = input.capMs ?? READINESS_GATE_CAP_MS;
+
   const composerFound = Boolean(input.composerFound);
   const composerInitialized = Boolean(input.composerInitialized);
   const composerNotPlaceholder = !input.composerIsPlaceholder;
   const stableSatisfied =
-    (input.sameNodeStableMs ?? READINESS_STABLE_CANDIDATE_MS) >=
-    READINESS_STABLE_CANDIDATE_MS;
-  const quietSatisfied = input.quietMs >= READINESS_QUIET_PERIOD_MS;
+    (input.sameNodeStableMs ?? requiredStableMs) >= requiredStableMs;
+  const quietSatisfied = input.quietMs >= requiredQuietMs;
 
   const details = {
     composerFound,
@@ -558,7 +566,7 @@ export function evaluateReadinessGate(
     };
   }
 
-  if (input.sinceInjectionMs >= READINESS_GATE_CAP_MS) {
+  if (input.sinceInjectionMs >= capMs) {
     const hasRealComposer =
       input.hasNonPlaceholderCandidate ??
       (composerFound && composerNotPlaceholder);
@@ -589,6 +597,81 @@ export function evaluateReadinessGate(
     timedOut: false,
     reason: 'waiting',
     details,
+  };
+}
+
+export interface ParallelGateTimingInput {
+  candidateReadyAtMs: number | null;
+  lastContainerMutationAtMs: number | null;
+  requiredStableMs: number;
+  requiredQuietMs: number;
+  nowMs: number;
+  capRemainingMs?: number;
+}
+
+export interface ParallelGateTimingResult {
+  candidateStableDoneAtMs: number | null;
+  containerQuietDoneAtMs: number | null;
+  gateReadyAtMs: number | null;
+  stableSatisfied: boolean;
+  quietSatisfied: boolean;
+  bothReady: boolean;
+  nextCheckDelayMs: number;
+}
+
+/**
+ * Computes parallel completion time for stability + container quiet waits:
+ * ready at max(candidateReadyAtMs + requiredStableMs, lastContainerMutationAtMs + requiredQuietMs),
+ * and clamps the fallback timer delay to <= 100 ms.
+ */
+export function evaluateParallelGateTiming(
+  input: ParallelGateTimingInput,
+): ParallelGateTimingResult {
+  const candidateStableDoneAtMs =
+    input.candidateReadyAtMs !== null
+      ? input.candidateReadyAtMs + input.requiredStableMs
+      : null;
+  const containerQuietDoneAtMs =
+    input.lastContainerMutationAtMs !== null
+      ? input.lastContainerMutationAtMs + input.requiredQuietMs
+      : null;
+
+  const stableRemaining =
+    candidateStableDoneAtMs !== null
+      ? Math.max(0, candidateStableDoneAtMs - input.nowMs)
+      : GATE_FALLBACK_TIMER_MAX_MS;
+  const quietRemaining =
+    containerQuietDoneAtMs !== null
+      ? Math.max(0, containerQuietDoneAtMs - input.nowMs)
+      : GATE_FALLBACK_TIMER_MAX_MS;
+
+  const stableSatisfied =
+    candidateStableDoneAtMs !== null && input.nowMs >= candidateStableDoneAtMs;
+  const quietSatisfied =
+    containerQuietDoneAtMs !== null && input.nowMs >= containerQuietDoneAtMs;
+  const gateReadyAtMs =
+    candidateStableDoneAtMs !== null && containerQuietDoneAtMs !== null
+      ? Math.max(candidateStableDoneAtMs, containerQuietDoneAtMs)
+      : null;
+
+  const neededMs = Math.max(stableRemaining, quietRemaining);
+  const capBound =
+    typeof input.capRemainingMs === 'number'
+      ? Math.max(0, input.capRemainingMs) + 1
+      : GATE_FALLBACK_TIMER_MAX_MS;
+  const nextCheckDelayMs = Math.max(
+    1,
+    Math.min(GATE_FALLBACK_TIMER_MAX_MS, neededMs + 1, capBound),
+  );
+
+  return {
+    candidateStableDoneAtMs,
+    containerQuietDoneAtMs,
+    gateReadyAtMs,
+    stableSatisfied,
+    quietSatisfied,
+    bothReady: stableSatisfied && quietSatisfied,
+    nextCheckDelayMs,
   };
 }
 

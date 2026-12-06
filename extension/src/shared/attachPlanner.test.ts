@@ -10,7 +10,9 @@ import {
   decideRecoveryAction,
   detectAttachmentEvidence,
   doesUrlMatchOriginPattern,
+  evaluateParallelGateTiming,
   evaluateReadinessGate,
+  GATE_FALLBACK_TIMER_MAX_MS,
   getFailureCooldownRemainingMs,
   handleAttemptSettled,
   hasComposerHeightGrown,
@@ -534,6 +536,91 @@ describe('attachPlanner: method chaining & count comparison', () => {
       timedOut: true,
       reason: 'cap-no-composer',
     });
+  });
+
+  it('runs candidate stability and container quietness in parallel (ready at max of both, fallback <= 100ms)', () => {
+    expect(GATE_FALLBACK_TIMER_MAX_MS).toBe(100);
+
+    // Candidate stabilizes at 1000+250=1250, container mutates at 1120 -> quiet at 1120+250=1370 -> max is 1370ms (not 1500ms)
+    const beforeStable = evaluateParallelGateTiming({
+      candidateReadyAtMs: 1000,
+      lastContainerMutationAtMs: 1120,
+      requiredStableMs: 250,
+      requiredQuietMs: 250,
+      nowMs: 1200,
+      capRemainingMs: 5000,
+    });
+    expect(beforeStable.candidateStableDoneAtMs).toBe(1250);
+    expect(beforeStable.containerQuietDoneAtMs).toBe(1370);
+    expect(beforeStable.gateReadyAtMs).toBe(1370);
+    expect(beforeStable.bothReady).toBe(false);
+    expect(beforeStable.nextCheckDelayMs).toBeLessThanOrEqual(100);
+
+    const stableButNotQuiet = evaluateParallelGateTiming({
+      candidateReadyAtMs: 1000,
+      lastContainerMutationAtMs: 1120,
+      requiredStableMs: 250,
+      requiredQuietMs: 250,
+      nowMs: 1300,
+      capRemainingMs: 4900,
+    });
+    expect(stableButNotQuiet.stableSatisfied).toBe(true);
+    expect(stableButNotQuiet.quietSatisfied).toBe(false);
+    expect(stableButNotQuiet.bothReady).toBe(false);
+    expect(stableButNotQuiet.nextCheckDelayMs).toBe(71);
+
+    const readyAtMax = evaluateParallelGateTiming({
+      candidateReadyAtMs: 1000,
+      lastContainerMutationAtMs: 1120,
+      requiredStableMs: 250,
+      requiredQuietMs: 250,
+      nowMs: 1370,
+      capRemainingMs: 4830,
+    });
+    expect(readyAtMax.stableSatisfied).toBe(true);
+    expect(readyAtMax.quietSatisfied).toBe(true);
+    expect(readyAtMax.bothReady).toBe(true);
+
+    // Opposite order: container quiet earlier (1000+250=1250), candidate swapped at 1180 -> stable at 1430 -> max is 1430ms
+    const quietFirst = evaluateParallelGateTiming({
+      candidateReadyAtMs: 1180,
+      lastContainerMutationAtMs: 1000,
+      requiredStableMs: 250,
+      requiredQuietMs: 250,
+      nowMs: 1260,
+    });
+    expect(quietFirst.quietSatisfied).toBe(true);
+    expect(quietFirst.stableSatisfied).toBe(false);
+    expect(quietFirst.bothReady).toBe(false);
+    expect(quietFirst.gateReadyAtMs).toBe(1430);
+    expect(quietFirst.nextCheckDelayMs).toBe(100);
+
+    // Per-site threshold override: ChatGPT 250/250 passes at 250ms while Claude 500/500 is still waiting at 250ms
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        composerInitialized: true,
+        composerIsPlaceholder: false,
+        sameNodeStableMs: 250,
+        quietMs: 250,
+        sinceInjectionMs: 250,
+        requiredStableMs: 250,
+        requiredQuietMs: 250,
+      }).reason,
+    ).toBe('ready-and-quiet');
+
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        composerInitialized: true,
+        composerIsPlaceholder: false,
+        sameNodeStableMs: 250,
+        quietMs: 250,
+        sinceInjectionMs: 250,
+        requiredStableMs: 500,
+        requiredQuietMs: 500,
+      }).reason,
+    ).toBe('waiting');
   });
 
   it('enforces all conditions for the 4s single recovery action', () => {

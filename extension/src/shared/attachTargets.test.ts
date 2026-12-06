@@ -5,12 +5,19 @@ import {
   ATTACH_WAIT_TIMEOUT_MS,
   buildAttachDebugInfoJson,
   buildAttachFailureReason,
+  buildAttachTimeline,
   buildAttachmentCheckSelectors,
   CHATGPT_AUTO_ATTACH_VISIBLE,
+  CHATGPT_GATE_QUIET_MS,
+  CHATGPT_GATE_STABLE_MS,
+  CLAUDE_GATE_QUIET_MS,
+  CLAUDE_GATE_STABLE_MS,
   decodeDataUrlToBytes,
   ENABLE_BACKUP_ACTION,
+  findBiggestTimelineGap,
   formatAttachFailureToast,
   formatAttachSuccessToast,
+  formatAttachTimelineLine,
   formatAttachTimingSummary,
   GENERIC_ATTACHMENT_SELECTORS,
   getAttachTarget,
@@ -68,6 +75,14 @@ describe('attachTargets: destination to origin mapping & selectors', () => {
       'simulated-paste',
       'drop',
     ]);
+    expect(CHATGPT_GATE_STABLE_MS).toBe(250);
+    expect(CHATGPT_GATE_QUIET_MS).toBe(250);
+    expect(CLAUDE_GATE_STABLE_MS).toBe(500);
+    expect(CLAUDE_GATE_QUIET_MS).toBe(500);
+    expect(ATTACH_TARGETS.chatgpt.gateStableMs).toBe(250);
+    expect(ATTACH_TARGETS.chatgpt.gateQuietMs).toBe(250);
+    expect(ATTACH_TARGETS.claude.gateStableMs).toBe(500);
+    expect(ATTACH_TARGETS.claude.gateQuietMs).toBe(500);
   });
 
   it('builds combined origin + clipboardRead permission request and selective remove payloads', () => {
@@ -267,6 +282,19 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
       composerReplaced: true,
       replacedAtMs: 2450.3,
       recoveryUsed: true,
+      timeline: {
+        tabCreated: 40,
+        firstInjection: 290,
+        anyComposerCandidateSeen: 310,
+        realComposerSeen: 900,
+        candidateStableDone: 1150,
+        containerQuietDone: 1150,
+        gateDone: 1150,
+        actionStart: 1155,
+        pasteEventSeen: null,
+        firstEvidence: 1620,
+        confirmedEvidence: 1620,
+      },
       gate: {
         satisfied: true,
         fullySatisfied: true,
@@ -322,6 +350,25 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
       composerReplaced: true,
       replacedAtMs: 2450,
       recoveryUsed: true,
+      timeline: {
+        tabCreated: 40,
+        firstInjection: 290,
+        anyComposerCandidateSeen: 310,
+        realComposerSeen: 900,
+        candidateStableDone: 1150,
+        containerQuietDone: 1150,
+        gateDone: 1150,
+        actionStart: 1155,
+        pasteEventSeen: null,
+        firstEvidence: 1620,
+        confirmedEvidence: 1620,
+      },
+      biggestGap: {
+        from: 'anyComposerCandidateSeen',
+        to: 'realComposerSeen',
+        label: 'anyComposerCandidateSeen -> realComposerSeen',
+        gapMs: 590,
+      },
       gate: {
         satisfied: true,
         fullySatisfied: true,
@@ -364,5 +411,71 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
       extensionVersion: '0.10.14',
     });
     expect(raw).not.toContain('data:image/');
+  });
+
+  it('builds 11-point timeline, finds biggestGap skipping nulls and respecting chronological order, and formats TIMELINE line', () => {
+    const partial = buildAttachTimeline({
+      tabCreated: 42.4,
+      firstInjection: 410.6,
+      anyComposerCandidateSeen: 420,
+      realComposerSeen: 1120,
+      candidateStableDone: 1370,
+      containerQuietDone: 1340,
+      gateDone: 1370,
+      actionStart: 1375,
+      pasteEventSeen: null,
+      firstEvidence: 1580,
+      confirmedEvidence: 1890,
+    });
+
+    expect(partial).toEqual({
+      tabCreated: 42,
+      firstInjection: 411,
+      anyComposerCandidateSeen: 420,
+      realComposerSeen: 1120,
+      candidateStableDone: 1370,
+      containerQuietDone: 1340,
+      gateDone: 1370,
+      actionStart: 1375,
+      pasteEventSeen: null,
+      firstEvidence: 1580,
+      confirmedEvidence: 1890,
+    });
+
+    const gap = findBiggestTimelineGap(partial);
+    expect(gap).toEqual({
+      from: 'anyComposerCandidateSeen',
+      to: 'realComposerSeen',
+      label: 'anyComposerCandidateSeen -> realComposerSeen',
+      gapMs: 700,
+    });
+
+    // When pasteEventSeen is null, gap skips cleanly from actionStart to firstEvidence
+    const actionGap = findBiggestTimelineGap(
+      buildAttachTimeline({
+        tabCreated: 20,
+        firstInjection: 120,
+        gateDone: 370,
+        actionStart: 380,
+        pasteEventSeen: null,
+        firstEvidence: 1280,
+        confirmedEvidence: 1280,
+      }),
+    );
+    expect(actionGap).toEqual({
+      from: 'actionStart',
+      to: 'firstEvidence',
+      label: 'actionStart -> firstEvidence',
+      gapMs: 900,
+    });
+
+    // Fewer than 2 recorded points -> null
+    expect(findBiggestTimelineGap(buildAttachTimeline({ tabCreated: 50 }))).toBeNull();
+
+    const line = formatAttachTimelineLine('chatgpt', partial, gap);
+    expect(line).toContain('[DrawSearch][attach][t] TIMELINE dest=chatgpt');
+    expect(line).toContain('tabCreated=42ms');
+    expect(line).toContain('pasteEventSeen=null');
+    expect(line).toContain('biggestGap=anyComposerCandidateSeen->realComposerSeen:700ms');
   });
 });

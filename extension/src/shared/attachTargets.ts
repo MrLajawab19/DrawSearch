@@ -30,11 +30,17 @@ export interface AttachTargetConfig {
   composerSelectors: string[];
   fileInputSelectors: string[];
   attachmentSelectors: string[];
+  gateStableMs: number;
+  gateQuietMs: number;
   waitTimeoutMs: number;
   detectTimeoutMs: number;
   enableBackupAction?: boolean;
 }
 
+export const CHATGPT_GATE_STABLE_MS = 250;
+export const CHATGPT_GATE_QUIET_MS = 250;
+export const CLAUDE_GATE_STABLE_MS = 500;
+export const CLAUDE_GATE_QUIET_MS = 500;
 export const ATTACH_WAIT_TIMEOUT_MS = 4000;
 export const ATTACH_DETECT_TIMEOUT_MS = 2500;
 export const TAB_ATTACH_WINDOW_MS = 20000;
@@ -71,6 +77,8 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
       '[data-testid*="file"]',
       'div[role="progressbar"]',
     ],
+    gateStableMs: CHATGPT_GATE_STABLE_MS,
+    gateQuietMs: CHATGPT_GATE_QUIET_MS,
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
     enableBackupAction: ENABLE_BACKUP_ACTION,
@@ -91,6 +99,8 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
       '[data-testid*="file-thumbnail"]',
       '[data-testid*="attachment"]',
     ],
+    gateStableMs: CLAUDE_GATE_STABLE_MS,
+    gateQuietMs: CLAUDE_GATE_QUIET_MS,
     waitTimeoutMs: ATTACH_WAIT_TIMEOUT_MS,
     detectTimeoutMs: ATTACH_DETECT_TIMEOUT_MS,
     enableBackupAction: ENABLE_BACKUP_ACTION,
@@ -392,6 +402,97 @@ export interface ComposerElementDebugInfo {
   contenteditable: string | null;
 }
 
+export const TIMELINE_STAGE_KEYS = [
+  'tabCreated',
+  'firstInjection',
+  'anyComposerCandidateSeen',
+  'realComposerSeen',
+  'candidateStableDone',
+  'containerQuietDone',
+  'gateDone',
+  'actionStart',
+  'pasteEventSeen',
+  'firstEvidence',
+  'confirmedEvidence',
+] as const;
+
+export type TimelineStageKey = (typeof TIMELINE_STAGE_KEYS)[number];
+
+export type AttachTimeline = Record<TimelineStageKey, number | null>;
+
+export interface TimelineGap {
+  from: TimelineStageKey;
+  to: TimelineStageKey;
+  label: string;
+  gapMs: number;
+}
+
+/**
+ * Normalizes raw timeline stage timestamps (in ms since clickAtMs) into the canonical 11-key object.
+ */
+export function buildAttachTimeline(
+  raw?: Partial<Record<TimelineStageKey, number | null | undefined>>,
+): AttachTimeline {
+  const out = {} as AttachTimeline;
+  for (const key of TIMELINE_STAGE_KEYS) {
+    const val = raw?.[key];
+    out[key] =
+      typeof val === 'number' && Number.isFinite(val) ? Math.round(val) : null;
+  }
+  return out;
+}
+
+/**
+ * Finds the consecutive pair of recorded (non-null) timeline points sorted
+ * chronologically with the largest non-negative difference.
+ */
+export function findBiggestTimelineGap(
+  timeline: AttachTimeline,
+): TimelineGap | null {
+  const points: Array<{ key: TimelineStageKey; ms: number; order: number }> = [];
+  for (let i = 0; i < TIMELINE_STAGE_KEYS.length; i++) {
+    const key = TIMELINE_STAGE_KEYS[i];
+    const ms = timeline[key];
+    if (typeof ms === 'number' && Number.isFinite(ms)) {
+      points.push({ key, ms, order: i });
+    }
+  }
+  if (points.length < 2) {
+    return null;
+  }
+  points.sort((a, b) => (a.ms !== b.ms ? a.ms - b.ms : a.order - b.order));
+
+  let best: TimelineGap | null = null;
+  for (let i = 0; i < points.length - 1; i++) {
+    const cur = points[i];
+    const next = points[i + 1];
+    const gapMs = Math.max(0, Math.round(next.ms - cur.ms));
+    if (!best || gapMs > best.gapMs) {
+      best = {
+        from: cur.key,
+        to: next.key,
+        label: `${cur.key} -> ${next.key}`,
+        gapMs,
+      };
+    }
+  }
+  return best;
+}
+
+export function formatAttachTimelineLine(
+  destination: string,
+  timeline: AttachTimeline,
+  biggestGap: TimelineGap | null = findBiggestTimelineGap(timeline),
+): string {
+  const stageParts = TIMELINE_STAGE_KEYS.map(
+    (key) => `${key}=${timeline[key] !== null ? `${timeline[key]}ms` : 'null'}`,
+  );
+  const gapStr = biggestGap
+    ? `${biggestGap.from}->${biggestGap.to}:${biggestGap.gapMs}ms`
+    : 'none';
+  return `[DrawSearch][attach][t] TIMELINE dest=${destination} ${stageParts.join(' ')} biggestGap=${gapStr}`;
+}
+
 export interface AttachDebugInfo {
   destination: AutoAttachSiteId | string;
   readyState: string;
@@ -399,6 +500,7 @@ export interface AttachDebugInfo {
   composerReplaced: boolean;
   replacedAtMs: number | null;
   recoveryUsed: boolean;
+  timeline?: Partial<AttachTimeline>;
   gate: {
     satisfied: boolean;
     fullySatisfied: boolean;
@@ -429,6 +531,8 @@ export interface AttachDebugInfo {
  * Contains no page text and no image bytes/URLs.
  */
 export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
+  const timeline = buildAttachTimeline(info.timeline);
+  const biggestGap = findBiggestTimelineGap(timeline);
   return JSON.stringify(
     {
       destination: info.destination,
@@ -440,6 +544,8 @@ export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
           ? Math.round(info.replacedAtMs)
           : null,
       recoveryUsed: Boolean(info.recoveryUsed),
+      timeline,
+      biggestGap,
       gate: {
         satisfied: info.gate.satisfied,
         fullySatisfied: info.gate.fullySatisfied,

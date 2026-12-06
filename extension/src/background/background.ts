@@ -349,15 +349,17 @@ chrome.tabs.onRemoved.addListener((tabId) => {
  * Monitors a newly created active tab for up to 20s, serializing injections
  * via { idle, injecting, done, failed } with >= 300ms cooldown after failures.
  */
-function monitorAndAutoAttachTab(
-  tabId: number,
-  windowId: number | undefined,
-  destination: AutoAttachSiteId,
-  dataUrl: string,
-  target: AttachTargetConfig,
-  t0: number,
-  timings: AttachStageTimings,
-): void {
+  const monitorAndAutoAttachTab = (
+    tabId: number,
+    windowId: number | undefined,
+    destination: AutoAttachSiteId,
+    dataUrl: string,
+    target: AttachTargetConfig,
+    t0: number,
+    timings: AttachStageTimings,
+    initialTabStatus?: string,
+    initialTabUrl?: string,
+  ): void => {
   const elapsed = () => Date.now() - t0;
   const runId = `${tabId}-${Date.now()}`;
   const existing = tabAttachStates.get(tabId);
@@ -500,10 +502,10 @@ function monitorAndAutoAttachTab(
     let ok = false;
     let finalResult: AttachImageResult | undefined;
     try {
-      // Ensure tab and browser window are focused before injecting so execCommand('paste') works reliably
-      await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+      // Trigger tab activation / window focus without delaying script injection on commit
+      void chrome.tabs.update(tabId, { active: true }).catch(() => {});
       if (typeof currentWindowId === 'number') {
-        await chrome.windows
+        void chrome.windows
           .update(currentWindowId, { focused: true })
           .catch(() => {});
       }
@@ -513,11 +515,37 @@ function monitorAndAutoAttachTab(
         target: { tabId },
         injectImmediately: true,
         func: attachImageToPage,
-        args: [destination, dataUrlArg, target, attempt, t0, extensionVersion],
+        args: [
+          destination,
+          dataUrlArg,
+          target,
+          attempt,
+          t0,
+          extensionVersion,
+          timings.tabCreatedMs,
+        ],
       });
       finalResult = results?.[0]?.result as AttachImageResult | undefined;
       const endMs = elapsed();
       timings.executeEndMs = endMs;
+      const firstInjectionMs =
+        typeof finalResult?.firstInjectionMs === 'number'
+          ? finalResult.firstInjectionMs
+          : startMs;
+      const tabToInjectionGapMs =
+        typeof timings.tabCreatedMs === 'number'
+          ? Math.round(firstInjectionMs - timings.tabCreatedMs)
+          : null;
+      console.log(
+        `[DrawSearch][attach][t] tabCreated->firstInjection=${tabToInjectionGapMs !== null ? `${tabToInjectionGapMs}ms` : 'unknown'}`,
+        {
+          tabId,
+          attempt,
+          tabCreatedMs: timings.tabCreatedMs ?? null,
+          executeStartMs: startMs,
+          firstInjectionMs,
+        },
+      );
       console.log(
         `[DrawSearch][attach][t] executeScript end attempt=${attempt} +${endMs}ms`,
         {
@@ -709,30 +737,34 @@ function monitorAndAutoAttachTab(
   chrome.tabs.onUpdated.addListener(onUpdated);
   chrome.tabs.onRemoved.addListener(onRemoved);
 
-  void chrome.tabs
-    .get(tabId)
-    .then((tab) => {
-      if (tab?.url || tab?.status === 'complete') {
+  if (initialTabUrl || initialTabStatus === 'complete') {
+    evaluateUpdate(initialTabStatus, initialTabUrl);
+  } else {
+    void chrome.tabs
+      .get(tabId)
+      .then((tab) => {
+        if (tab?.url || tab?.status === 'complete') {
+          console.log(
+            `[DrawSearch][attach][t] initial tab state +${elapsed()}ms`,
+            {
+              tabId,
+              status: tab?.status ?? null,
+              url: tab?.url ?? null,
+            },
+          );
+          evaluateUpdate(tab?.status, tab?.url);
+        }
+      })
+      .catch((err) => {
         console.log(
-          `[DrawSearch][attach][t] initial tab state +${elapsed()}ms`,
+          `[DrawSearch][attach][t] initial tabs.get failed +${elapsed()}ms`,
           {
             tabId,
-            status: tab?.status ?? null,
-            url: tab?.url ?? null,
+            error: err instanceof Error ? err.message : String(err),
           },
         );
-        evaluateUpdate(tab?.status, tab?.url);
-      }
-    })
-    .catch((err) => {
-      console.log(
-        `[DrawSearch][attach][t] initial tabs.get failed +${elapsed()}ms`,
-        {
-          tabId,
-          error: err instanceof Error ? err.message : String(err),
-        },
-      );
-    });
+      });
+  }
 }
 
 // FR-OCR-1, NFR-PR-1, FR-SRC-1, FR-AI-1: Relay OCR requests and open destination tabs
@@ -987,6 +1019,8 @@ chrome.runtime.onMessage.addListener(
             target,
             t0,
             timings,
+            createdTab.status,
+            createdTab.url,
           );
         } catch (err) {
           const errorMsg = err instanceof Error ? err.message : String(err);
