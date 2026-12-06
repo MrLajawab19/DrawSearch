@@ -247,6 +247,35 @@
         color: var(--text-muted);
       }
 
+      .option-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .badge-experimental {
+        font-size: 11px;
+        font-weight: 600;
+        color: #b45309;
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid #d97706;
+        border-radius: 999px;
+        padding: 1px 7px;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .badge-experimental {
+          color: #fbbf24;
+          border-color: #fbbf24;
+        }
+      }
+
+      .attach-note {
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
       .attach-status[data-granted='true'] {
         color: var(--ok);
         font-weight: 600;
@@ -336,9 +365,13 @@
           By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (For <strong>Search Google</strong>, DrawSearch copies your image and opens Google so you can press <kbd>Ctrl+V</kbd>.)
         </p>
         <div class="attach-list">
-          <div class="attach-row">
+          <div id="attach-row-chatgpt" class="attach-row">
             <div class="attach-meta">
-              <div class="option-title">ChatGPT (<code>chatgpt.com</code>)</div>
+              <div class="option-title">
+                <span>ChatGPT (<code>chatgpt.com</code>)</span>
+                <span class="badge-experimental">Experimental</span>
+              </div>
+              <div class="attach-note">May be slow or attach twice on some setups.</div>
               <div id="attach-status-chatgpt" class="attach-status">Checking...</div>
             </div>
             <div class="attach-actions">

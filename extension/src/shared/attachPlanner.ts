@@ -10,9 +10,8 @@ export const IN_PAGE_DETECT_TIMEOUT_MS = 2500;
 export const LATE_CONFIRMATION_WINDOW_MS = 8000;
 export const COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX = 24;
 export const COMPOSER_ANCESTOR_MAX_LEVELS = 4;
-export const READINESS_COMPLETE_FALLBACK_MS = 8000;
 export const READINESS_QUIET_PERIOD_MS = 500;
-export const READINESS_GATE_CAP_MS = 10000;
+export const READINESS_GATE_CAP_MS = 4000;
 export const BACKUP_WAIT_AFTER_FIRST_MS = 6000;
 export const MAX_ACTIONS_PER_DOCUMENT = 2;
 
@@ -389,16 +388,12 @@ export function stopLateConfirmation(state: LateConfirmationState): void {
 
 export interface ReadinessGateInput {
   composerFound: boolean;
-  readyState: string;
+  composerInitialized: boolean;
   sinceInjectionMs: number;
   quietMs: number;
 }
 
-export type ReadinessGateReason =
-  | 'all-ready'
-  | 'readyState-8s-fallback-and-quiet'
-  | 'cap-10s-timeout'
-  | 'waiting';
+export type ReadinessGateReason = 'ready-and-quiet' | 'cap' | 'waiting';
 
 export interface ReadinessGateDecision {
   satisfied: boolean;
@@ -407,49 +402,57 @@ export interface ReadinessGateDecision {
   reason: ReadinessGateReason;
   details: {
     composerFound: boolean;
-    readyStateComplete: boolean;
-    readyStateFallbackElapsed: boolean;
+    composerInitialized: boolean;
     quietSatisfied: boolean;
   };
 }
 
+export interface EditorDescriptor {
+  tagName: string;
+  isContentEditable: boolean;
+  contentEditableAttr?: string | null;
+  classList: ReadonlyArray<string>;
+}
+
 /**
- * Pure readiness gate before the first attach action:
- * Requires composer found, document.readyState === "complete" (or 8s elapsed),
- * and 500 ms DOM mutation quiet period, capped at 10 seconds total.
+ * Returns true when an editor element has finished initializing:
+ * either a <textarea>, or contenteditable="true" with class "ProseMirror".
+ */
+export function isInitializedEditorDescriptor(
+  editor: EditorDescriptor,
+): boolean {
+  if (editor.tagName.toUpperCase() === 'TEXTAREA') {
+    return true;
+  }
+  const editable =
+    editor.isContentEditable || editor.contentEditableAttr === 'true';
+  return editable && editor.classList.includes('ProseMirror');
+}
+
+/**
+ * Pure readiness gate before the first attach action (no readyState wait):
+ * Requires composer found & initialized, plus 500ms container mutation quiet period,
+ * capped at 4 seconds total from injection.
  */
 export function evaluateReadinessGate(
   input: ReadinessGateInput,
 ): ReadinessGateDecision {
   const composerFound = Boolean(input.composerFound);
-  const readyStateComplete = input.readyState === 'complete';
-  const readyStateFallbackElapsed =
-    input.sinceInjectionMs >= READINESS_COMPLETE_FALLBACK_MS;
+  const composerInitialized = Boolean(input.composerInitialized);
   const quietSatisfied = input.quietMs >= READINESS_QUIET_PERIOD_MS;
 
   const details = {
     composerFound,
-    readyStateComplete,
-    readyStateFallbackElapsed,
+    composerInitialized,
     quietSatisfied,
   };
 
-  if (composerFound && readyStateComplete && quietSatisfied) {
+  if (composerFound && composerInitialized && quietSatisfied) {
     return {
       satisfied: true,
       fullySatisfied: true,
       timedOut: false,
-      reason: 'all-ready',
-      details,
-    };
-  }
-
-  if (composerFound && readyStateFallbackElapsed && quietSatisfied) {
-    return {
-      satisfied: true,
-      fullySatisfied: false,
-      timedOut: false,
-      reason: 'readyState-8s-fallback-and-quiet',
+      reason: 'ready-and-quiet',
       details,
     };
   }
@@ -459,7 +462,7 @@ export function evaluateReadinessGate(
       satisfied: true,
       fullySatisfied: false,
       timedOut: true,
-      reason: 'cap-10s-timeout',
+      reason: 'cap',
       details,
     };
   }
@@ -471,6 +474,14 @@ export function evaluateReadinessGate(
     reason: 'waiting',
     details,
   };
+}
+
+export function isDuplicateAttachmentSuspected(
+  thumbnailsBefore: number,
+  thumbnailsAfter: number,
+  actionsExecuted: number,
+): boolean {
+  return actionsExecuted === 1 && thumbnailsAfter - thumbnailsBefore >= 2;
 }
 
 export interface BackupActionCheckInput {

@@ -13,11 +13,12 @@ import {
   getFailureCooldownRemainingMs,
   handleAttemptSettled,
   hasComposerHeightGrown,
+  isDuplicateAttachmentSuspected,
+  isInitializedEditorDescriptor,
   isWithinAttachWindow,
   LATE_CONFIRMATION_WINDOW_MS,
   MAX_ACTIONS_PER_DOCUMENT,
   mayTryNextAttachMethod,
-  READINESS_COMPLETE_FALLBACK_MS,
   READINESS_GATE_CAP_MS,
   READINESS_QUIET_PERIOD_MS,
   shouldTriggerOnTabUpdate,
@@ -331,16 +332,39 @@ describe('attachPlanner: method chaining & count comparison', () => {
     ).toEqual({ action: 'noop' });
   });
 
-  it('evaluates readiness gate cleanly (ready, waiting, 8s fallback, and 10s cap timeout)', () => {
-    expect(READINESS_COMPLETE_FALLBACK_MS).toBe(8000);
+  it('evaluates readiness gate without readyState (waiting, ready-and-quiet, and 4s cap)', () => {
     expect(READINESS_QUIET_PERIOD_MS).toBe(500);
-    expect(READINESS_GATE_CAP_MS).toBe(10000);
+    expect(READINESS_GATE_CAP_MS).toBe(4000);
 
-    // Not ready: composer missing
+    expect(
+      isInitializedEditorDescriptor({
+        tagName: 'TEXTAREA',
+        isContentEditable: false,
+        classList: [],
+      }),
+    ).toBe(true);
+    expect(
+      isInitializedEditorDescriptor({
+        tagName: 'DIV',
+        isContentEditable: true,
+        contentEditableAttr: 'true',
+        classList: ['ProseMirror'],
+      }),
+    ).toBe(true);
+    expect(
+      isInitializedEditorDescriptor({
+        tagName: 'DIV',
+        isContentEditable: true,
+        contentEditableAttr: 'true',
+        classList: ['placeholder'],
+      }),
+    ).toBe(false);
+
+    // Not ready: composer missing or not initialized yet
     expect(
       evaluateReadinessGate({
         composerFound: false,
-        readyState: 'complete',
+        composerInitialized: false,
         sinceInjectionMs: 1200,
         quietMs: 800,
       }),
@@ -351,17 +375,17 @@ describe('attachPlanner: method chaining & count comparison', () => {
       reason: 'waiting',
     });
 
-    // Not ready: readyState interactive < 8s
     expect(
       evaluateReadinessGate({
         composerFound: true,
-        readyState: 'interactive',
-        sinceInjectionMs: 3000,
-        quietMs: 600,
+        composerInitialized: false,
+        sinceInjectionMs: 1200,
+        quietMs: 800,
       }),
     ).toMatchObject({
       satisfied: false,
       fullySatisfied: false,
+      timedOut: false,
       reason: 'waiting',
     });
 
@@ -369,8 +393,8 @@ describe('attachPlanner: method chaining & count comparison', () => {
     expect(
       evaluateReadinessGate({
         composerFound: true,
-        readyState: 'complete',
-        sinceInjectionMs: 1500,
+        composerInitialized: true,
+        sinceInjectionMs: 800,
         quietMs: 499,
       }),
     ).toMatchObject({
@@ -378,50 +402,43 @@ describe('attachPlanner: method chaining & count comparison', () => {
       reason: 'waiting',
     });
 
-    // Fully ready
+    // Ready + quiet
     expect(
       evaluateReadinessGate({
         composerFound: true,
-        readyState: 'complete',
-        sinceInjectionMs: 1500,
+        composerInitialized: true,
+        sinceInjectionMs: 650,
         quietMs: 500,
       }),
     ).toMatchObject({
       satisfied: true,
       fullySatisfied: true,
       timedOut: false,
-      reason: 'all-ready',
+      reason: 'ready-and-quiet',
     });
 
-    // 8s readyState fallback + quiet
+    // 4s cap timeout
     expect(
       evaluateReadinessGate({
         composerFound: true,
-        readyState: 'interactive',
-        sinceInjectionMs: 8000,
-        quietMs: 500,
-      }),
-    ).toMatchObject({
-      satisfied: true,
-      fullySatisfied: false,
-      timedOut: false,
-      reason: 'readyState-8s-fallback-and-quiet',
-    });
-
-    // 10s overall cap timeout even if noisy / unready
-    expect(
-      evaluateReadinessGate({
-        composerFound: false,
-        readyState: 'loading',
-        sinceInjectionMs: 10000,
-        quietMs: 0,
+        composerInitialized: false,
+        sinceInjectionMs: 4000,
+        quietMs: 100,
       }),
     ).toMatchObject({
       satisfied: true,
       fullySatisfied: false,
       timedOut: true,
-      reason: 'cap-10s-timeout',
+      reason: 'cap',
     });
+  });
+
+  it('detects duplicate thumbnail suspicion only when a single action adds 2 or more thumbnails', () => {
+    expect(isDuplicateAttachmentSuspected(0, 0, 1)).toBe(false);
+    expect(isDuplicateAttachmentSuspected(0, 1, 1)).toBe(false);
+    expect(isDuplicateAttachmentSuspected(0, 2, 1)).toBe(true);
+    expect(isDuplicateAttachmentSuspected(1, 3, 1)).toBe(true);
+    expect(isDuplicateAttachmentSuspected(0, 2, 2)).toBe(false);
   });
 
   it('enforces all conditions for the single controlled backup action', () => {

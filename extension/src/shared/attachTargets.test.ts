@@ -6,6 +6,7 @@ import {
   buildAttachDebugInfoJson,
   buildAttachFailureReason,
   buildAttachmentCheckSelectors,
+  CHATGPT_AUTO_ATTACH_VISIBLE,
   decodeDataUrlToBytes,
   ENABLE_BACKUP_ACTION,
   formatAttachFailureToast,
@@ -16,6 +17,7 @@ import {
   getOriginPatternForDestination,
   getPermissionsToRemoveOnDisable,
   getRequestPermissionsPayload,
+  getVisibleAutoAttachSiteIds,
   hasNewAttachmentCount,
   isAutoAttachSite,
   ORDERED_ATTACH_SITE_IDS,
@@ -25,6 +27,9 @@ import {
 describe('attachTargets: destination to origin mapping & selectors', () => {
   it('maps ChatGPT and Claude only as auto-attach targets', () => {
     expect(ORDERED_ATTACH_SITE_IDS).toEqual(['chatgpt', 'claude']);
+    expect(CHATGPT_AUTO_ATTACH_VISIBLE).toBe(true);
+    expect(getVisibleAutoAttachSiteIds(true)).toEqual(['chatgpt', 'claude']);
+    expect(getVisibleAutoAttachSiteIds(false)).toEqual(['claude']);
     expect(isAutoAttachSite('chatgpt')).toBe(true);
     expect(isAutoAttachSite('claude')).toBe(true);
     expect(isAutoAttachSite('google')).toBe(false);
@@ -247,30 +252,49 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     );
   });
 
-  it('builds structured privacy-safe debug info JSON without page text or images', () => {
+  it('builds structured privacy-safe debug info JSON with composer, pasteEvents, and thumbnail fields', () => {
     const raw = buildAttachDebugInfoJson({
       destination: 'chatgpt',
-      readyState: 'complete',
+      readyState: 'interactive',
+      composer: {
+        tag: 'DIV',
+        id: 'prompt-textarea',
+        classes: ['ProseMirror'],
+        contenteditable: 'true',
+      },
       gate: {
         satisfied: true,
         fullySatisfied: true,
-        reason: 'all-ready',
-        timeMs: 842.7,
+        reason: 'ready-and-quiet',
+        timeMs: 642.7,
       },
       methodsTried: [
         {
-          method: 'file-input',
+          method: 'focused-paste',
           returnedOk: true,
           ok: true,
-          startMs: 845.2,
+          startMs: 645.2,
           endMs: 1120.8,
+        },
+      ],
+      pasteEvents: [
+        {
+          targetTag: 'DIV',
+          targetId: 'prompt-textarea',
+          isTrusted: true,
+          filesLength: 1,
+          itemsLength: 1,
+          timeMs: 647.4,
         },
       ],
       evidence: {
         countBefore: 1,
-        countAfter: 2,
+        countAfter: 3,
         heightBeforePx: 54,
         heightAfterPx: 112,
+        thumbnailsBefore: 0,
+        thumbnailsAfter: 2,
+        duplicateSuspected: true,
         firstAppearedMs: 1120.4,
       },
       actions: 1,
@@ -281,27 +305,46 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     expect(parsed).toEqual({
       destination: 'chatgpt',
-      readyState: 'complete',
+      readyState: 'interactive',
+      composer: {
+        tag: 'DIV',
+        id: 'prompt-textarea',
+        classes: ['ProseMirror'],
+        contenteditable: 'true',
+      },
       gate: {
         satisfied: true,
         fullySatisfied: true,
-        reason: 'all-ready',
-        timeMs: 843,
+        reason: 'ready-and-quiet',
+        timeMs: 643,
       },
       methodsTried: [
         {
-          method: 'file-input',
+          method: 'focused-paste',
           returnedOk: true,
           ok: true,
-          startMs: 845,
+          startMs: 645,
           endMs: 1121,
+        },
+      ],
+      pasteEvents: [
+        {
+          targetTag: 'DIV',
+          targetId: 'prompt-textarea',
+          isTrusted: true,
+          filesLength: 1,
+          itemsLength: 1,
+          timeMs: 647,
         },
       ],
       evidence: {
         countBefore: 1,
-        countAfter: 2,
+        countAfter: 3,
         heightBeforePx: 54,
         heightAfterPx: 112,
+        thumbnailsBefore: 0,
+        thumbnailsAfter: 2,
+        duplicateSuspected: true,
         firstAppearedMs: 1120,
       },
       actions: 1,

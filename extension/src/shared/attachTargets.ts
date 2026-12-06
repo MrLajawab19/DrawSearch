@@ -39,6 +39,7 @@ export const ATTACH_WAIT_TIMEOUT_MS = 4000;
 export const ATTACH_DETECT_TIMEOUT_MS = 2500;
 export const TAB_ATTACH_WINDOW_MS = 20000;
 export const ENABLE_BACKUP_ACTION = true;
+export const CHATGPT_AUTO_ATTACH_VISIBLE = true;
 export const OPTIONAL_CLIPBOARD_READ_PERMISSION = 'clipboardRead' as const;
 export const LEGACY_GOOGLE_LENS_ORIGIN = 'https://lens.google.com/*' as const;
 
@@ -94,6 +95,14 @@ export const ORDERED_ATTACH_SITE_IDS: AutoAttachSiteId[] = [
   'chatgpt',
   'claude',
 ];
+
+export function getVisibleAutoAttachSiteIds(
+  chatgptVisible = CHATGPT_AUTO_ATTACH_VISIBLE,
+): AutoAttachSiteId[] {
+  return ORDERED_ATTACH_SITE_IDS.filter(
+    (siteId) => chatgptVisible || siteId !== 'chatgpt',
+  );
+}
 
 export function isAutoAttachSite(
   destination: ActionDestinationId,
@@ -361,9 +370,26 @@ export interface AttachMethodDebugEntry {
   endMs: number;
 }
 
+export interface PasteEventDebugEntry {
+  targetTag: string | null;
+  targetId: string | null;
+  isTrusted: boolean;
+  filesLength: number;
+  itemsLength: number;
+  timeMs: number;
+}
+
+export interface ComposerElementDebugInfo {
+  tag: string;
+  id: string | null;
+  classes: string[];
+  contenteditable: string | null;
+}
+
 export interface AttachDebugInfo {
   destination: AutoAttachSiteId | string;
   readyState: string;
+  composer: ComposerElementDebugInfo | null;
   gate: {
     satisfied: boolean;
     fullySatisfied: boolean;
@@ -371,11 +397,15 @@ export interface AttachDebugInfo {
     timeMs: number;
   };
   methodsTried: AttachMethodDebugEntry[];
+  pasteEvents: PasteEventDebugEntry[];
   evidence: {
     countBefore: number;
     countAfter: number;
     heightBeforePx: number | null;
     heightAfterPx: number | null;
+    thumbnailsBefore: number;
+    thumbnailsAfter: number;
+    duplicateSuspected: boolean;
     firstAppearedMs: number | 'never';
   };
   actions: number;
@@ -392,6 +422,7 @@ export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
     {
       destination: info.destination,
       readyState: info.readyState,
+      composer: info.composer,
       gate: {
         satisfied: info.gate.satisfied,
         fullySatisfied: info.gate.fullySatisfied,
@@ -405,11 +436,22 @@ export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
         startMs: Math.round(m.startMs),
         endMs: Math.round(m.endMs),
       })),
+      pasteEvents: info.pasteEvents.map((p) => ({
+        targetTag: p.targetTag,
+        targetId: p.targetId,
+        isTrusted: Boolean(p.isTrusted),
+        filesLength: p.filesLength,
+        itemsLength: p.itemsLength,
+        timeMs: Math.round(p.timeMs),
+      })),
       evidence: {
         countBefore: info.evidence.countBefore,
         countAfter: info.evidence.countAfter,
         heightBeforePx: info.evidence.heightBeforePx,
         heightAfterPx: info.evidence.heightAfterPx,
+        thumbnailsBefore: info.evidence.thumbnailsBefore,
+        thumbnailsAfter: info.evidence.thumbnailsAfter,
+        duplicateSuspected: Boolean(info.evidence.duplicateSuspected),
         firstAppearedMs:
           typeof info.evidence.firstAppearedMs === 'number'
             ? Math.round(info.evidence.firstAppearedMs)

@@ -10,6 +10,8 @@ import type {
   AttachMethodId,
   AttachTargetConfig,
   AutoAttachSiteId,
+  ComposerElementDebugInfo,
+  PasteEventDebugEntry,
 } from './attachTargets';
 
 export interface MethodTimingEntry {
@@ -343,13 +345,54 @@ export async function attachImageToPage(
   const lateConfirmationMs = 8000;
   const maxActionsPerDoc = 2;
   const minContainerHeightGrowthPx = 24;
-  const readinessFallbackMs = 8000;
   const readinessQuietMs = 500;
-  const readinessCapMs = 10000;
+  const readinessCapMs = 4000;
 
   const methodResults: MethodTimingEntry[] = [];
+  const pasteEvents: PasteEventDebugEntry[] = [];
+  let pasteListenerAttached = false;
   let totalMethodAttempts = 0;
   let pageReadyMs: number | undefined;
+
+  const onPasteCapture = (event: ClipboardEvent): void => {
+    const target = event.target instanceof Element ? event.target : null;
+    pasteEvents.push({
+      targetTag: target ? target.tagName : null,
+      targetId: target && target.id ? target.id : null,
+      isTrusted: Boolean(event.isTrusted),
+      filesLength: event.clipboardData?.files?.length ?? 0,
+      itemsLength: event.clipboardData?.items?.length ?? 0,
+      timeMs: Math.round(elapsed()),
+    });
+  };
+
+  const attachPasteListener = (): void => {
+    if (!pasteListenerAttached) {
+      pasteListenerAttached = true;
+      document.addEventListener('paste', onPasteCapture, true);
+    }
+  };
+
+  const detachPasteListener = (): void => {
+    if (pasteListenerAttached) {
+      pasteListenerAttached = false;
+      document.removeEventListener('paste', onPasteCapture, true);
+    }
+  };
+
+  const describeComposer = (
+    el: Element | null,
+  ): ComposerElementDebugInfo | null => {
+    if (!el) {
+      return null;
+    }
+    return {
+      tag: el.tagName,
+      id: el.id ? el.id : null,
+      classes: Array.from(el.classList),
+      contenteditable: el.getAttribute('contenteditable'),
+    };
+  };
 
   let gateInfo = {
     satisfied: false,
@@ -357,11 +400,15 @@ export async function attachImageToPage(
     reason: 'not-started',
     timeMs: 0,
   };
+  let latestComposerInfo: ComposerElementDebugInfo | null = null;
   let latestReadyState: DocumentReadyState = document.readyState;
   let latestCountBefore = 0;
   let latestCountAfter = 0;
   let latestHeightBefore: number | null = null;
   let latestHeightAfter: number | null = null;
+  let latestThumbnailsBefore = 0;
+  let latestThumbnailsAfter = 0;
+  let latestDuplicateSuspected = false;
   let firstEvidenceAtMs: number | 'never' = 'never';
 
   const getDebugJsonString = (): string =>
@@ -369,6 +416,7 @@ export async function attachImageToPage(
       {
         destination,
         readyState: latestReadyState,
+        composer: latestComposerInfo,
         gate: {
           satisfied: gateInfo.satisfied,
           fullySatisfied: gateInfo.fullySatisfied,
@@ -382,11 +430,22 @@ export async function attachImageToPage(
           startMs: Math.round(m.startMs),
           endMs: Math.round(m.endMs),
         })),
+        pasteEvents: pasteEvents.map((p) => ({
+          targetTag: p.targetTag,
+          targetId: p.targetId,
+          isTrusted: Boolean(p.isTrusted),
+          filesLength: p.filesLength,
+          itemsLength: p.itemsLength,
+          timeMs: Math.round(p.timeMs),
+        })),
         evidence: {
           countBefore: latestCountBefore,
           countAfter: latestCountAfter,
           heightBeforePx: latestHeightBefore,
           heightAfterPx: latestHeightAfter,
+          thumbnailsBefore: latestThumbnailsBefore,
+          thumbnailsAfter: latestThumbnailsAfter,
+          duplicateSuspected: latestDuplicateSuspected,
           firstAppearedMs:
             typeof firstEvidenceAtMs === 'number'
               ? Math.round(firstEvidenceAtMs)
@@ -401,6 +460,7 @@ export async function attachImageToPage(
     );
 
   const failAndToast = (baseReason: string): AttachImageResult => {
+    detachPasteListener();
     setLockStateOnExit('idle');
     const hasFocusNow = document.hasFocus();
     const fullReason = hasFocusNow
@@ -909,6 +969,67 @@ export async function attachImageToPage(
     return false;
   };
 
+  const countComposerThumbnails = (
+    containerEl: HTMLElement | null,
+  ): number => {
+    if (!containerEl || !containerEl.isConnected) {
+      return 0;
+    }
+
+    const uniqueImgSrcs = new Set<string>();
+    const countedImgs = new Set<Element>();
+    const imgs = containerEl.querySelectorAll('img[src]');
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i] as HTMLImageElement;
+      if (img.id === 'drawsearch-attach-toast-host') {
+        continue;
+      }
+      const rawSrc = img.getAttribute('src') || img.currentSrc || img.src || '';
+      if (!rawSrc) {
+        continue;
+      }
+      const insideButton = Boolean(img.closest?.('button, [role="button"]'));
+      const isMediaBlobOrData =
+        rawSrc.startsWith('blob:') || rawSrc.startsWith('data:');
+      if (insideButton && !isMediaBlobOrData) {
+        continue;
+      }
+      uniqueImgSrcs.add(rawSrc);
+      countedImgs.add(img);
+    }
+
+    let extraTestIdCount = 0;
+    const testIdNodes = containerEl.querySelectorAll(
+      '[data-testid*="attach" i], [data-testid*="file-thumbnail" i]',
+    );
+    for (let i = 0; i < testIdNodes.length; i++) {
+      const node = testIdNodes[i];
+      if (node.id === 'drawsearch-attach-toast-host') {
+        continue;
+      }
+      if (
+        node.tagName === 'BUTTON' ||
+        node.getAttribute('role') === 'button' ||
+        node.tagName === 'INPUT'
+      ) {
+        continue;
+      }
+      // Avoid double-counting wrappers that already contain a counted <img> thumbnail
+      let wrapsCountedImg = false;
+      for (const imgEl of countedImgs) {
+        if (node === imgEl || node.contains(imgEl)) {
+          wrapsCountedImg = true;
+          break;
+        }
+      }
+      if (!wrapsCountedImg) {
+        extraTestIdCount += 1;
+      }
+    }
+
+    return uniqueImgSrcs.size + extraTestIdCount;
+  };
+
   const logAttachDiag = (params: {
     method: AttachImageResult['method'];
     readyState: DocumentReadyState;
@@ -918,6 +1039,9 @@ export async function attachImageToPage(
     afterHeight: number | null;
     beforeCount: number;
     afterCount: number;
+    thumbnailsBefore: number;
+    thumbnailsAfter: number;
+    duplicateSuspected: boolean;
     firstEvidenceMs: number | null;
   }): void => {
     latestReadyState = params.readyState;
@@ -925,6 +1049,9 @@ export async function attachImageToPage(
     latestCountAfter = params.afterCount;
     latestHeightBefore = params.beforeHeight;
     latestHeightAfter = params.afterHeight;
+    latestThumbnailsBefore = params.thumbnailsBefore;
+    latestThumbnailsAfter = params.thumbnailsAfter;
+    latestDuplicateSuspected = params.duplicateSuspected;
     firstEvidenceAtMs =
       typeof params.firstEvidenceMs === 'number'
         ? Math.round(params.firstEvidenceMs)
@@ -933,6 +1060,7 @@ export async function attachImageToPage(
     console.log('[DrawSearch][attach][diag]', {
       method: params.method,
       readyState: params.readyState,
+      composer: latestComposerInfo,
       gate: gateInfo,
       hasFocus: params.hasFocus,
       activeElementTag: params.activeElementTag,
@@ -940,6 +1068,10 @@ export async function attachImageToPage(
       composerHeightAfter: params.afterHeight,
       evidenceCountBefore: params.beforeCount,
       evidenceCountAfter: params.afterCount,
+      thumbnailsBefore: params.thumbnailsBefore,
+      thumbnailsAfter: params.thumbnailsAfter,
+      duplicateSuspected: params.duplicateSuspected,
+      pasteEvents: pasteEvents.slice(),
       evidenceFirstAppearedMs: firstEvidenceAtMs,
     });
   };
@@ -951,6 +1083,7 @@ export async function attachImageToPage(
     activeElementTag: string | null;
     beforeCount: number;
     beforeHeight: number | null;
+    thumbnailsBefore: number;
     initialContainer: HTMLElement | null;
     actionElapsedMs: number;
   }): void => {
@@ -961,6 +1094,7 @@ export async function attachImageToPage(
     let timerId: number | null = null;
 
     const cleanup = () => {
+      detachPasteListener();
       observer?.disconnect();
       observer = null;
       if (pollId !== null) {
@@ -979,6 +1113,10 @@ export async function attachImageToPage(
       }
       settled = true;
       cleanup();
+      const activeContainer = getActiveContainer(params.initialContainer);
+      const thumbnailsAfter = countComposerThumbnails(activeContainer);
+      const duplicateSuspected =
+        actionsExecuted === 1 && thumbnailsAfter - params.thumbnailsBefore >= 2;
       const firstEvidenceMs = elapsed();
       const sinceActionMs = Math.max(0, firstEvidenceMs - params.actionElapsedMs);
       const tookSeconds = Math.max(1, Math.round(sinceActionMs / 1000));
@@ -992,14 +1130,26 @@ export async function attachImageToPage(
         afterHeight,
         beforeCount: params.beforeCount,
         afterCount,
+        thumbnailsBefore: params.thumbnailsBefore,
+        thumbnailsAfter,
+        duplicateSuspected,
         firstEvidenceMs,
       });
-      showToast(
-        `DrawSearch: image attached (took ${tookSeconds} s)`,
-        true,
-        5000,
-        getDebugJsonString,
-      );
+      if (duplicateSuspected) {
+        showToast(
+          'DrawSearch: the page added the image twice. You can remove one with its x button.',
+          false,
+          7000,
+          getDebugJsonString,
+        );
+      } else {
+        showToast(
+          `DrawSearch: image attached (took ${tookSeconds} s)`,
+          true,
+          5000,
+          getDebugJsonString,
+        );
+      }
     };
 
     const timeoutLate = () => {
@@ -1008,10 +1158,12 @@ export async function attachImageToPage(
       }
       settled = true;
       cleanup();
+      const activeContainer = getActiveContainer(params.initialContainer);
       const afterCount = countDocumentAttachments();
-      const afterHeight = measureContainerHeight(
-        getActiveContainer(params.initialContainer),
-      );
+      const afterHeight = measureContainerHeight(activeContainer);
+      const thumbnailsAfter = countComposerThumbnails(activeContainer);
+      const duplicateSuspected =
+        actionsExecuted === 1 && thumbnailsAfter - params.thumbnailsBefore >= 2;
       logAttachDiag({
         method: params.method,
         readyState: params.readyState,
@@ -1021,6 +1173,9 @@ export async function attachImageToPage(
         afterHeight,
         beforeCount: params.beforeCount,
         afterCount,
+        thumbnailsBefore: params.thumbnailsBefore,
+        thumbnailsAfter,
+        duplicateSuspected,
         firstEvidenceMs: null,
       });
       showToast(
@@ -1064,16 +1219,20 @@ export async function attachImageToPage(
     activeElementTag: string | null;
     beforeCount: number;
     beforeHeight: number | null;
+    thumbnailsBefore: number;
     initialContainer: HTMLElement | null;
     firstEvidenceMs: number | null;
   }): AttachImageResult => {
+    detachPasteListener();
     const totalMs = elapsed();
     const readyMs = pageReadyMs ?? totalMs;
     setLockStateOnExit('done');
+    const activeContainer = getActiveContainer(params.initialContainer);
     const afterCount = countDocumentAttachments();
-    const afterHeight = measureContainerHeight(
-      getActiveContainer(params.initialContainer),
-    );
+    const afterHeight = measureContainerHeight(activeContainer);
+    const thumbnailsAfter = countComposerThumbnails(activeContainer);
+    const duplicateSuspected =
+      actionsExecuted === 1 && thumbnailsAfter - params.thumbnailsBefore >= 2;
     logAttachDiag({
       method: params.method,
       readyState: params.readyState,
@@ -1083,6 +1242,9 @@ export async function attachImageToPage(
       afterHeight,
       beforeCount: params.beforeCount,
       afterCount,
+      thumbnailsBefore: params.thumbnailsBefore,
+      thumbnailsAfter,
+      duplicateSuspected,
       firstEvidenceMs: params.firstEvidenceMs ?? totalMs,
     });
     tlog('success detected', {
@@ -1093,16 +1255,28 @@ export async function attachImageToPage(
       afterCount,
       beforeHeight: params.beforeHeight,
       afterHeight,
+      thumbnailsBefore: params.thumbnailsBefore,
+      thumbnailsAfter,
+      duplicateSuspected,
       actions: actionsExecuted,
       hasFocus: params.hasFocus,
       readyState: params.readyState,
     });
-    showToast(
-      `DrawSearch: attached via ${params.method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
-      true,
-      5000,
-      getDebugJsonString,
-    );
+    if (duplicateSuspected) {
+      showToast(
+        'DrawSearch: the page added the image twice. You can remove one with its x button.',
+        false,
+        7000,
+        getDebugJsonString,
+      );
+    } else {
+      showToast(
+        `DrawSearch: attached via ${params.method} in ${Math.round(totalMs)} ms (page ready at ${Math.round(readyMs)} ms, actions=${actionsExecuted})`,
+        true,
+        5000,
+        getDebugJsonString,
+      );
+    }
     return {
       ok: true,
       method: params.method,
@@ -1124,16 +1298,19 @@ export async function attachImageToPage(
     activeElementTag: string | null;
     beforeCount: number;
     beforeHeight: number | null;
+    thumbnailsBefore: number;
     initialContainer: HTMLElement | null;
     actionElapsedMs: number;
   }): AttachImageResult => {
     const totalMs = elapsed();
     const readyMs = pageReadyMs ?? totalMs;
     setLockStateOnExit('maybe-done');
+    const activeContainer = getActiveContainer(params.initialContainer);
     const afterCount = countDocumentAttachments();
-    const afterHeight = measureContainerHeight(
-      getActiveContainer(params.initialContainer),
-    );
+    const afterHeight = measureContainerHeight(activeContainer);
+    const thumbnailsAfter = countComposerThumbnails(activeContainer);
+    const duplicateSuspected =
+      actionsExecuted === 1 && thumbnailsAfter - params.thumbnailsBefore >= 2;
     logAttachDiag({
       method: params.method,
       readyState: params.readyState,
@@ -1143,6 +1320,9 @@ export async function attachImageToPage(
       afterHeight,
       beforeCount: params.beforeCount,
       afterCount,
+      thumbnailsBefore: params.thumbnailsBefore,
+      thumbnailsAfter,
+      duplicateSuspected,
       firstEvidenceMs: null,
     });
     alog(
@@ -1152,6 +1332,8 @@ export async function attachImageToPage(
         afterCount,
         beforeHeight: params.beforeHeight,
         afterHeight,
+        thumbnailsBefore: params.thumbnailsBefore,
+        thumbnailsAfter,
         actions: actionsExecuted,
       },
     );
@@ -1168,6 +1350,7 @@ export async function attachImageToPage(
       activeElementTag: params.activeElementTag,
       beforeCount: params.beforeCount,
       beforeHeight: params.beforeHeight,
+      thumbnailsBefore: params.thumbnailsBefore,
       initialContainer: params.initialContainer,
       actionElapsedMs: params.actionElapsedMs,
     });
@@ -1188,11 +1371,42 @@ export async function attachImageToPage(
 
   const failures: string[] = [];
 
+  const isInitializedEditor = (el: Element | null): el is HTMLElement => {
+    if (!el || !isVisibleFocusableComposer(el) || !(el instanceof HTMLElement)) {
+      return false;
+    }
+    if (el.tagName === 'TEXTAREA') {
+      return true;
+    }
+    const contentEditable =
+      el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+    return contentEditable && el.classList.contains('ProseMirror');
+  };
+
+  const findInitializedComposer = (): HTMLElement | null => {
+    for (const sel of config.composerSelectors) {
+      if (sel === 'body') {
+        continue;
+      }
+      const matches = document.querySelectorAll(sel);
+      for (let i = 0; i < matches.length; i++) {
+        const match = matches[i];
+        if (isInitializedEditor(match)) {
+          return match;
+        }
+      }
+    }
+    if (isInitializedEditor(document.activeElement)) {
+      return document.activeElement;
+    }
+    return null;
+  };
+
   /**
-   * Readiness gate before the first attach action:
-   * waits until composer is found, visible, enabled & focusable; document.readyState is
-   * "complete" (or 8s elapsed since injection); and document body had no mutations for 500ms
-   * (quiet period), capped at 10s total.
+   * Readiness gate before the first attach action (no readyState wait):
+   * waits until composer is found, visible, enabled, focusable, AND initialized
+   * (contenteditable="true" + class "ProseMirror", or <textarea>), then observes ONLY
+   * the composer's nearest form/container for 500ms of DOM quiet, capped at 4s from injection.
    */
   const waitForReadinessGate = (): Promise<{
     satisfied: boolean;
@@ -1202,27 +1416,55 @@ export async function attachImageToPage(
     timeMs: number;
     composerEl: HTMLElement | null;
   }> => {
-    const getComposer = (): HTMLElement | null => {
-      const bySel = findVisibleComposerBySelector()?.el;
-      if (bySel) {
-        return bySel;
-      }
-      if (isEditableElement(document.activeElement)) {
-        return document.activeElement;
-      }
-      return null;
-    };
-
     const bodyRoot = document.body || document.documentElement;
-    let lastMutationAtMs = Date.now();
+    let watchedContainer: HTMLElement | null = null;
+    let lastContainerMutationAtMs = Date.now();
 
     return new Promise((resolve) => {
       let settled = false;
-      let observer: MutationObserver | null = null;
+      let discoveryObserver: MutationObserver | null = null;
+      let containerObserver: MutationObserver | null = null;
       let pollId: number | null = null;
       let quietTimerId: number | null = null;
       let capTimerId: number | null = null;
-      let fallbackTimerId: number | null = null;
+
+      const scheduleQuietCheck = () => {
+        if (quietTimerId !== null) {
+          window.clearTimeout(quietTimerId);
+        }
+        quietTimerId = window.setTimeout(evaluate, readinessQuietMs + 5);
+      };
+
+      const ensureContainerObserver = (composerEl: HTMLElement | null) => {
+        const nextContainer = composerEl ? findComposerContainer(composerEl) : null;
+        if (nextContainer === watchedContainer) {
+          return;
+        }
+        containerObserver?.disconnect();
+        containerObserver = null;
+        watchedContainer = nextContainer;
+        if (watchedContainer && typeof MutationObserver !== 'undefined') {
+          lastContainerMutationAtMs = Date.now();
+          containerObserver = new MutationObserver((mutations) => {
+            const relevant = mutations.some((m) => {
+              const t = m.target;
+              return !(
+                t instanceof Element && t.id === 'drawsearch-attach-toast-host'
+              );
+            });
+            if (relevant) {
+              lastContainerMutationAtMs = Date.now();
+              scheduleQuietCheck();
+            }
+          });
+          containerObserver.observe(watchedContainer, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+          });
+          scheduleQuietCheck();
+        }
+      };
 
       const finish = (result: {
         satisfied: boolean;
@@ -1236,8 +1478,8 @@ export async function attachImageToPage(
           return;
         }
         settled = true;
-        observer?.disconnect();
-        document.removeEventListener('readystatechange', evaluate, true);
+        discoveryObserver?.disconnect();
+        containerObserver?.disconnect();
         window.removeEventListener('focusin', evaluate, true);
         if (pollId !== null) {
           window.clearInterval(pollId);
@@ -1248,11 +1490,16 @@ export async function attachImageToPage(
         if (capTimerId !== null) {
           window.clearTimeout(capTimerId);
         }
-        if (fallbackTimerId !== null) {
-          window.clearTimeout(fallbackTimerId);
-        }
 
         const timeMs = sinceInjection();
+        const fallbackOrFoundComposer =
+          result.composerEl ||
+          findVisibleComposerBySelector()?.el ||
+          (isEditableElement(document.activeElement)
+            ? document.activeElement
+            : null);
+
+        latestComposerInfo = describeComposer(fallbackOrFoundComposer);
         gateInfo = {
           satisfied: result.satisfied,
           fullySatisfied: result.fullySatisfied,
@@ -1269,7 +1516,7 @@ export async function attachImageToPage(
           gateReason: result.reason,
           gateTimeMs: Math.round(timeMs),
           readyState: document.readyState,
-          composerFound: Boolean(result.composerEl),
+          composer: latestComposerInfo,
           quietMs: Math.round(result.quietMs),
           hasFocus: document.hasFocus(),
           activeElementTag: document.activeElement?.tagName ?? null,
@@ -1281,7 +1528,7 @@ export async function attachImageToPage(
           timedOut: result.timedOut,
           reason: result.reason,
           timeMs,
-          composerEl: result.composerEl,
+          composerEl: fallbackOrFoundComposer,
         });
       };
 
@@ -1291,31 +1538,17 @@ export async function attachImageToPage(
         }
         const now = Date.now();
         const elapsedInj = sinceInjection();
-        const quietMs = now - lastMutationAtMs;
-        const composerEl = getComposer();
-        const readyComplete = document.readyState === 'complete';
-        const readyFallback = elapsedInj >= readinessFallbackMs;
-        const quietOk = quietMs >= readinessQuietMs;
+        const initializedComposer = findInitializedComposer();
+        ensureContainerObserver(initializedComposer);
+        const quietMs = watchedContainer ? now - lastContainerMutationAtMs : 0;
 
-        if (composerEl && readyComplete && quietOk) {
+        if (initializedComposer && quietMs >= readinessQuietMs) {
           finish({
             satisfied: true,
             fullySatisfied: true,
             timedOut: false,
-            reason: 'all-ready',
-            composerEl,
-            quietMs,
-          });
-          return;
-        }
-
-        if (composerEl && readyFallback && quietOk) {
-          finish({
-            satisfied: true,
-            fullySatisfied: false,
-            timedOut: false,
-            reason: 'readyState-8s-fallback-and-quiet',
-            composerEl,
+            reason: 'ready-and-quiet',
+            composerEl: initializedComposer,
             quietMs,
           });
           return;
@@ -1326,46 +1559,29 @@ export async function attachImageToPage(
             satisfied: true,
             fullySatisfied: false,
             timedOut: true,
-            reason: 'cap-10s-timeout',
-            composerEl,
+            reason: 'cap',
+            composerEl: initializedComposer,
             quietMs,
           });
         }
       };
 
-      const scheduleQuietCheck = () => {
-        if (quietTimerId !== null) {
-          window.clearTimeout(quietTimerId);
-        }
-        quietTimerId = window.setTimeout(evaluate, readinessQuietMs + 5);
-      };
-
       if (bodyRoot && typeof MutationObserver !== 'undefined') {
-        observer = new MutationObserver((mutations) => {
-          const relevant = mutations.some((m) => {
-            const t = m.target;
-            return !(
-              t instanceof Element && t.id === 'drawsearch-attach-toast-host'
-            );
-          });
-          if (relevant) {
-            lastMutationAtMs = Date.now();
-            scheduleQuietCheck();
+        discoveryObserver = new MutationObserver(() => {
+          if (!watchedContainer || !watchedContainer.isConnected) {
+            evaluate();
           }
         });
-        observer.observe(bodyRoot, {
+        discoveryObserver.observe(bodyRoot, {
           childList: true,
           subtree: true,
-          attributes: true,
         });
       }
 
-      document.addEventListener('readystatechange', evaluate, true);
       window.addEventListener('focusin', evaluate, true);
       pollId = window.setInterval(evaluate, 100);
-      fallbackTimerId = window.setTimeout(evaluate, readinessFallbackMs + 5);
       capTimerId = window.setTimeout(evaluate, readinessCapMs + 5);
-      scheduleQuietCheck();
+      evaluate();
     });
   };
 
@@ -1377,6 +1593,7 @@ export async function attachImageToPage(
     actionActiveTag: string | null;
     beforeCount: number;
     beforeHeight: number | null;
+    thumbnailsBefore: number;
     initialContainer: HTMLElement | null;
     entry: MethodTimingEntry;
   }
@@ -1391,6 +1608,9 @@ export async function attachImageToPage(
     if (methodName === 'file-input') {
       const fileInputEl = findBestImageFileInput(composerEl);
       const dt = fileInputEl ? buildDataTransfer() : null;
+      if (!fileInputEl) {
+        alog('method="file-input" skipped: no matching image <input type="file"> found');
+      }
       if (fileInputEl && dt) {
         targetEl = fileInputEl;
         execFn = () => {
@@ -1474,6 +1694,7 @@ export async function attachImageToPage(
       composerEl || targetEl || document.activeElement,
     );
     const beforeHeight = measureContainerHeight(initialContainer);
+    const thumbnailsBefore = countComposerThumbnails(initialContainer);
     const actionReadyState = document.readyState;
     const actionHasFocus = document.hasFocus();
     const actionActiveTag = document.activeElement?.tagName ?? null;
@@ -1483,6 +1704,7 @@ export async function attachImageToPage(
     tlog(`method start: ${methodName}`, {
       beforeCount,
       beforeHeight,
+      thumbnailsBefore,
       readyState: actionReadyState,
       hasFocus: actionHasFocus,
       activeElementTag: actionActiveTag,
@@ -1504,15 +1726,19 @@ export async function attachImageToPage(
         ok: false,
       };
       methodResults.push(entry);
+      const activeContainer = getActiveContainer(initialContainer);
       logAttachDiag({
         method: methodName,
         readyState: actionReadyState,
         hasFocus: actionHasFocus,
         activeElementTag: actionActiveTag,
         beforeHeight,
-        afterHeight: measureContainerHeight(getActiveContainer(initialContainer)),
+        afterHeight: measureContainerHeight(activeContainer),
         beforeCount,
         afterCount: countDocumentAttachments(),
+        thumbnailsBefore,
+        thumbnailsAfter: countComposerThumbnails(activeContainer),
+        duplicateSuspected: false,
         firstEvidenceMs: null,
       });
       alog(`action method=${methodName} threw=${msg} actions=${actionsExecuted}`);
@@ -1525,6 +1751,7 @@ export async function attachImageToPage(
         actionActiveTag,
         beforeCount,
         beforeHeight,
+        thumbnailsBefore,
         initialContainer,
         entry,
       };
@@ -1540,15 +1767,19 @@ export async function attachImageToPage(
     methodResults.push(entry);
 
     if (!returnedOk) {
+      const activeContainer = getActiveContainer(initialContainer);
       logAttachDiag({
         method: methodName,
         readyState: actionReadyState,
         hasFocus: actionHasFocus,
         activeElementTag: actionActiveTag,
         beforeHeight,
-        afterHeight: measureContainerHeight(getActiveContainer(initialContainer)),
+        afterHeight: measureContainerHeight(activeContainer),
         beforeCount,
         afterCount: countDocumentAttachments(),
+        thumbnailsBefore,
+        thumbnailsAfter: countComposerThumbnails(activeContainer),
+        duplicateSuspected: false,
         firstEvidenceMs: null,
       });
       tlog(`method end: ${methodName}`, {
@@ -1567,22 +1798,27 @@ export async function attachImageToPage(
       actionActiveTag,
       beforeCount,
       beforeHeight,
+      thumbnailsBefore,
       initialContainer,
       entry,
     };
   };
 
-  // 1. Wait for readiness gate (composer + readyState complete or 8s + 500ms quiet, cap 10s)
+  // 1. Wait for readiness gate (initialized editor + 500ms container quiet, cap 4s)
   const gate = await waitForReadinessGate();
   const resolvedComposer =
     gate.composerEl ||
     findVisibleComposerBySelector()?.el ||
     (isEditableElement(document.activeElement) ? document.activeElement : null) ||
     findLargestVisibleEditableElement();
+  latestComposerInfo = describeComposer(resolvedComposer);
 
   if (resolvedComposer) {
     pageReadyMs = elapsed();
   }
+
+  // Record capture-phase paste events without interfering with page handlers
+  attachPasteListener();
 
   const triedMethods = new Set<AttachMethodId>();
   let primaryOutcome: MethodExecutionOutcome | null = null;
@@ -1638,6 +1874,7 @@ export async function attachImageToPage(
       activeElementTag: primaryOutcome.actionActiveTag,
       beforeCount: primaryOutcome.beforeCount,
       beforeHeight: primaryOutcome.beforeHeight,
+      thumbnailsBefore: primaryOutcome.thumbnailsBefore,
       initialContainer: primaryOutcome.initialContainer,
       firstEvidenceMs: firstEvidence.firstEvidenceMs,
     });
@@ -1692,6 +1929,7 @@ export async function attachImageToPage(
             activeElementTag: backupRes.actionActiveTag,
             beforeCount: backupRes.beforeCount,
             beforeHeight: backupRes.beforeHeight,
+            thumbnailsBefore: primaryOutcome.thumbnailsBefore,
             initialContainer: backupRes.initialContainer,
             firstEvidenceMs: backupEvidence.firstEvidenceMs,
           });
@@ -1705,6 +1943,7 @@ export async function attachImageToPage(
           activeElementTag: backupRes.actionActiveTag,
           beforeCount: backupRes.beforeCount,
           beforeHeight: backupRes.beforeHeight,
+          thumbnailsBefore: primaryOutcome.thumbnailsBefore,
           initialContainer: backupRes.initialContainer,
           actionElapsedMs: backupRes.mStart,
         });
@@ -1722,6 +1961,7 @@ export async function attachImageToPage(
     activeElementTag: primaryOutcome.actionActiveTag,
     beforeCount: primaryOutcome.beforeCount,
     beforeHeight: primaryOutcome.beforeHeight,
+    thumbnailsBefore: primaryOutcome.thumbnailsBefore,
     initialContainer: primaryOutcome.initialContainer,
     actionElapsedMs: primaryOutcome.mStart,
   });

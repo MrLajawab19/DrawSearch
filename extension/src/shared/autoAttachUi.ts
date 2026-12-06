@@ -4,11 +4,12 @@
  */
 
 import {
+  ATTACH_TARGETS,
+  CHATGPT_AUTO_ATTACH_VISIBLE,
   getPermissionsToRemoveOnDisable,
   getRequestPermissionsPayload,
+  getVisibleAutoAttachSiteIds,
   OPTIONAL_CLIPBOARD_READ_PERMISSION,
-  ORDERED_ATTACH_SITE_IDS,
-  ATTACH_TARGETS,
   type AutoAttachSiteId,
 } from './attachTargets';
 
@@ -71,7 +72,17 @@ async function refreshSiteRow(row: SitePermissionRowElements): Promise<void> {
 }
 
 export function initAutoAttachPermissionsUi(doc: Document = document): void {
-  const rows: SitePermissionRowElements[] = ORDERED_ATTACH_SITE_IDS.map(
+  const visibleSiteIds = getVisibleAutoAttachSiteIds(
+    CHATGPT_AUTO_ATTACH_VISIBLE,
+  );
+  if (!CHATGPT_AUTO_ATTACH_VISIBLE) {
+    const chatgptRow = doc.getElementById('attach-row-chatgpt');
+    if (chatgptRow) {
+      chatgptRow.hidden = true;
+    }
+  }
+
+  const rows: SitePermissionRowElements[] = visibleSiteIds.map(
     (siteId) => ({
       siteId,
       statusEl: doc.getElementById(`attach-status-${siteId}`),
@@ -110,7 +121,7 @@ export function initAutoAttachPermissionsUi(doc: Document = document): void {
       void (async () => {
         try {
           const grantedChecks = await Promise.all(
-            ORDERED_ATTACH_SITE_IDS.map(async (id) => ({
+            visibleSiteIds.map(async (id) => ({
               id,
               granted: await isSiteFullyGranted(id),
             })),
