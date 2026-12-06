@@ -57,7 +57,13 @@ export const ATTACH_TARGETS: Record<AutoAttachSiteId, AttachTargetConfig> = {
     label: 'ChatGPT',
     originPattern: 'https://chatgpt.com/*',
     methodOrder: ['file-input', 'focused-paste', 'simulated-paste', 'drop'],
-    composerSelectors: ['#prompt-textarea', 'form div[contenteditable="true"]'],
+    // Starting point (UNVERIFIED on live ChatGPT DOM): prefer real #prompt-textarea or ProseMirror in main form, else non-placeholder textarea
+    composerSelectors: [
+      '#prompt-textarea',
+      'main form .ProseMirror[contenteditable="true"]',
+      'form .ProseMirror[contenteditable="true"]',
+      'textarea',
+    ],
     fileInputSelectors: ['input[type="file"]'],
     attachmentSelectors: [
       'form img',
@@ -390,6 +396,9 @@ export interface AttachDebugInfo {
   destination: AutoAttachSiteId | string;
   readyState: string;
   composer: ComposerElementDebugInfo | null;
+  composerReplaced: boolean;
+  replacedAtMs: number | null;
+  recoveryUsed: boolean;
   gate: {
     satisfied: boolean;
     fullySatisfied: boolean;
@@ -398,15 +407,17 @@ export interface AttachDebugInfo {
   };
   methodsTried: AttachMethodDebugEntry[];
   pasteEvents: PasteEventDebugEntry[];
-  evidence: {
-    countBefore: number;
-    countAfter: number;
-    heightBeforePx: number | null;
-    heightAfterPx: number | null;
+  composerScopedEvidence: {
     thumbnailsBefore: number;
     thumbnailsAfter: number;
-    duplicateSuspected: boolean;
+    heightBeforePx: number | null;
+    heightAfterPx: number | null;
     firstAppearedMs: number | 'never';
+    duplicateSuspected: boolean;
+  };
+  documentEvidence: {
+    countBefore: number;
+    countAfter: number;
   };
   actions: number;
   totalTimeMs: number;
@@ -423,6 +434,12 @@ export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
       destination: info.destination,
       readyState: info.readyState,
       composer: info.composer,
+      composerReplaced: Boolean(info.composerReplaced),
+      replacedAtMs:
+        typeof info.replacedAtMs === 'number'
+          ? Math.round(info.replacedAtMs)
+          : null,
+      recoveryUsed: Boolean(info.recoveryUsed),
       gate: {
         satisfied: info.gate.satisfied,
         fullySatisfied: info.gate.fullySatisfied,
@@ -444,18 +461,22 @@ export function buildAttachDebugInfoJson(info: AttachDebugInfo): string {
         itemsLength: p.itemsLength,
         timeMs: Math.round(p.timeMs),
       })),
-      evidence: {
-        countBefore: info.evidence.countBefore,
-        countAfter: info.evidence.countAfter,
-        heightBeforePx: info.evidence.heightBeforePx,
-        heightAfterPx: info.evidence.heightAfterPx,
-        thumbnailsBefore: info.evidence.thumbnailsBefore,
-        thumbnailsAfter: info.evidence.thumbnailsAfter,
-        duplicateSuspected: Boolean(info.evidence.duplicateSuspected),
+      composerScopedEvidence: {
+        thumbnailsBefore: info.composerScopedEvidence.thumbnailsBefore,
+        thumbnailsAfter: info.composerScopedEvidence.thumbnailsAfter,
+        heightBeforePx: info.composerScopedEvidence.heightBeforePx,
+        heightAfterPx: info.composerScopedEvidence.heightAfterPx,
         firstAppearedMs:
-          typeof info.evidence.firstAppearedMs === 'number'
-            ? Math.round(info.evidence.firstAppearedMs)
+          typeof info.composerScopedEvidence.firstAppearedMs === 'number'
+            ? Math.round(info.composerScopedEvidence.firstAppearedMs)
             : 'never',
+        duplicateSuspected: Boolean(
+          info.composerScopedEvidence.duplicateSuspected,
+        ),
+      },
+      documentEvidence: {
+        countBefore: info.documentEvidence.countBefore,
+        countAfter: info.documentEvidence.countAfter,
       },
       actions: info.actions,
       totalTimeMs: Math.round(info.totalTimeMs),

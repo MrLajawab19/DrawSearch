@@ -44,7 +44,9 @@ describe('attachTargets: destination to origin mapping & selectors', () => {
   it('stores composer and file input selectors cleanly per site entry in ATTACH_TARGETS', () => {
     expect(getAttachTarget('chatgpt').composerSelectors).toEqual([
       '#prompt-textarea',
-      'form div[contenteditable="true"]',
+      'main form .ProseMirror[contenteditable="true"]',
+      'form .ProseMirror[contenteditable="true"]',
+      'textarea',
     ]);
     expect(ATTACH_TARGETS.claude.composerSelectors).toEqual([
       'div.ProseMirror[contenteditable="true"]',
@@ -252,7 +254,7 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
     );
   });
 
-  it('builds structured privacy-safe debug info JSON with composer, pasteEvents, and thumbnail fields', () => {
+  it('builds structured privacy-safe debug info JSON with composerReplaced, recoveryUsed, and split evidence', () => {
     const raw = buildAttachDebugInfoJson({
       destination: 'chatgpt',
       readyState: 'interactive',
@@ -262,6 +264,9 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
         classes: ['ProseMirror'],
         contenteditable: 'true',
       },
+      composerReplaced: true,
+      replacedAtMs: 2450.3,
+      recoveryUsed: true,
       gate: {
         satisfied: true,
         fullySatisfied: true,
@@ -287,18 +292,20 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
           timeMs: 647.4,
         },
       ],
-      evidence: {
-        countBefore: 1,
-        countAfter: 3,
+      composerScopedEvidence: {
+        thumbnailsBefore: 0,
+        thumbnailsAfter: 1,
         heightBeforePx: 54,
         heightAfterPx: 112,
-        thumbnailsBefore: 0,
-        thumbnailsAfter: 2,
-        duplicateSuspected: true,
-        firstAppearedMs: 1120.4,
+        firstAppearedMs: 4320.4,
+        duplicateSuspected: false,
       },
-      actions: 1,
-      totalTimeMs: 1125.9,
+      documentEvidence: {
+        countBefore: 2,
+        countAfter: 5,
+      },
+      actions: 2,
+      totalTimeMs: 4325.9,
       extensionVersion: '0.10.14',
     });
 
@@ -312,6 +319,9 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
         classes: ['ProseMirror'],
         contenteditable: 'true',
       },
+      composerReplaced: true,
+      replacedAtMs: 2450,
+      recoveryUsed: true,
       gate: {
         satisfied: true,
         fullySatisfied: true,
@@ -337,18 +347,20 @@ describe('attachTargets: fast count-based detection & timing summary formatting'
           timeMs: 647,
         },
       ],
-      evidence: {
-        countBefore: 1,
-        countAfter: 3,
+      composerScopedEvidence: {
+        thumbnailsBefore: 0,
+        thumbnailsAfter: 1,
         heightBeforePx: 54,
         heightAfterPx: 112,
-        thumbnailsBefore: 0,
-        thumbnailsAfter: 2,
-        duplicateSuspected: true,
-        firstAppearedMs: 1120,
+        firstAppearedMs: 4320,
+        duplicateSuspected: false,
       },
-      actions: 1,
-      totalTimeMs: 1126,
+      documentEvidence: {
+        countBefore: 2,
+        countAfter: 5,
+      },
+      actions: 2,
+      totalTimeMs: 4326,
       extensionVersion: '0.10.14',
     });
     expect(raw).not.toContain('data:image/');

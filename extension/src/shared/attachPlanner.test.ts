@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   ATTACH_FAILURE_COOLDOWN_MS,
   BACKUP_WAIT_AFTER_FIRST_MS,
+  classifyEvidence,
   COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
   createLateConfirmationState,
   createTabAttachState,
   decideBackupAction,
+  decideRecoveryAction,
   detectAttachmentEvidence,
-  didAttachmentCountIncrease,
   doesUrlMatchOriginPattern,
   evaluateReadinessGate,
   getFailureCooldownRemainingMs,
@@ -15,12 +16,15 @@ import {
   hasComposerHeightGrown,
   isDuplicateAttachmentSuspected,
   isInitializedEditorDescriptor,
+  isPlaceholderComposerCandidate,
   isWithinAttachWindow,
   LATE_CONFIRMATION_WINDOW_MS,
   MAX_ACTIONS_PER_DOCUMENT,
   mayTryNextAttachMethod,
   READINESS_GATE_CAP_MS,
   READINESS_QUIET_PERIOD_MS,
+  READINESS_STABLE_CANDIDATE_MS,
+  RECOVERY_CHECK_DELAY_MS,
   shouldTriggerOnTabUpdate,
   stepLateConfirmation,
   stopLateConfirmation,
@@ -197,11 +201,81 @@ describe('attachPlanner: method chaining & count comparison', () => {
     expect(mayTryNextAttachMethod('threw')).toBe(true);
   });
 
-  it('detects document-wide attachment count increases accurately', () => {
-    expect(didAttachmentCountIncrease(0, 0)).toBe(false);
-    expect(didAttachmentCountIncrease(3, 3)).toBe(false);
-    expect(didAttachmentCountIncrease(3, 4)).toBe(true);
-    expect(didAttachmentCountIncrease(4, 2)).toBe(false);
+  it('classifies evidence using composer thumbnails and >=24px height only, ignoring document counts', () => {
+    // Real ChatGPT false-positive case: thumbs 0->0, height 36->52 (+16 < 24), doc 2->5
+    expect(
+      classifyEvidence({
+        thumbBefore: 0,
+        thumbAfter: 0,
+        heightBefore: 36,
+        heightAfter: 52,
+        docBefore: 2,
+        docAfter: 5,
+      }),
+    ).toBe('none');
+
+    // Confirmed by thumbnail growth
+    expect(
+      classifyEvidence({
+        thumbBefore: 0,
+        thumbAfter: 1,
+        heightBefore: 36,
+        heightAfter: 36,
+        docBefore: 2,
+        docAfter: 2,
+      }),
+    ).toBe('confirmed');
+
+    // Confirmed by >=24px composer container height growth
+    expect(
+      classifyEvidence({
+        thumbBefore: 0,
+        thumbAfter: 0,
+        heightBefore: 36,
+        heightAfter: 60,
+        docBefore: 2,
+        docAfter: 2,
+      }),
+    ).toBe('confirmed');
+  });
+
+  it('rejects placeholder candidates with pending ids, aria-hidden, or pointer-events none', () => {
+    expect(
+      isPlaceholderComposerCandidate({ id: 'pending-home-input' }),
+    ).toBe(true);
+    expect(
+      isPlaceholderComposerCandidate({
+        id: 'composer',
+        ancestorIds: ['wrapper-pending-container'],
+      }),
+    ).toBe(true);
+    expect(
+      isPlaceholderComposerCandidate({
+        id: 'prompt-textarea',
+        ariaHidden: 'true',
+      }),
+    ).toBe(true);
+    expect(
+      isPlaceholderComposerCandidate({
+        id: 'prompt-textarea',
+        ancestorAriaHidden: ['true'],
+      }),
+    ).toBe(true);
+    expect(
+      isPlaceholderComposerCandidate({
+        id: 'prompt-textarea',
+        pointerEvents: 'none',
+      }),
+    ).toBe(true);
+    expect(
+      isPlaceholderComposerCandidate({
+        id: 'prompt-textarea',
+        ancestorIds: ['main-form'],
+        ariaHidden: null,
+        ancestorAriaHidden: ['false'],
+        pointerEvents: 'auto',
+      }),
+    ).toBe(false);
   });
 
   it('detects composer height growth of at least 24 px cleanly', () => {
@@ -332,9 +406,10 @@ describe('attachPlanner: method chaining & count comparison', () => {
     ).toEqual({ action: 'noop' });
   });
 
-  it('evaluates readiness gate without readyState (waiting, ready-and-quiet, and 4s cap)', () => {
+  it('evaluates readiness gate without readyState (waiting, ready-and-quiet, 6s cap, and cap-no-composer)', () => {
     expect(READINESS_QUIET_PERIOD_MS).toBe(500);
-    expect(READINESS_GATE_CAP_MS).toBe(4000);
+    expect(READINESS_STABLE_CANDIDATE_MS).toBe(500);
+    expect(READINESS_GATE_CAP_MS).toBe(6000);
 
     expect(
       isInitializedEditorDescriptor({
@@ -360,7 +435,7 @@ describe('attachPlanner: method chaining & count comparison', () => {
       }),
     ).toBe(false);
 
-    // Not ready: composer missing or not initialized yet
+    // Not ready: composer missing or placeholder
     expect(
       evaluateReadinessGate({
         composerFound: false,
@@ -370,67 +445,167 @@ describe('attachPlanner: method chaining & count comparison', () => {
       }),
     ).toMatchObject({
       satisfied: false,
-      fullySatisfied: false,
-      timedOut: false,
+      proceedWithAction: false,
       reason: 'waiting',
     });
 
     expect(
       evaluateReadinessGate({
         composerFound: true,
-        composerInitialized: false,
+        composerInitialized: true,
+        composerIsPlaceholder: true,
+        sameNodeStableMs: 700,
         sinceInjectionMs: 1200,
         quietMs: 800,
       }),
     ).toMatchObject({
       satisfied: false,
-      fullySatisfied: false,
-      timedOut: false,
+      proceedWithAction: false,
       reason: 'waiting',
     });
 
-    // Not ready: quiet period < 500ms
+    // Not ready: node switched recently (< 500ms stability) or quiet < 500ms
     expect(
       evaluateReadinessGate({
         composerFound: true,
         composerInitialized: true,
+        composerIsPlaceholder: false,
+        sameNodeStableMs: 400,
         sinceInjectionMs: 800,
-        quietMs: 499,
+        quietMs: 600,
       }),
     ).toMatchObject({
       satisfied: false,
+      proceedWithAction: false,
       reason: 'waiting',
     });
 
-    // Ready + quiet
+    // Ready + stable + quiet
     expect(
       evaluateReadinessGate({
         composerFound: true,
         composerInitialized: true,
-        sinceInjectionMs: 650,
+        composerIsPlaceholder: false,
+        sameNodeStableMs: 500,
+        sinceInjectionMs: 950,
         quietMs: 500,
       }),
     ).toMatchObject({
       satisfied: true,
       fullySatisfied: true,
+      proceedWithAction: true,
       timedOut: false,
       reason: 'ready-and-quiet',
     });
 
-    // 4s cap timeout
+    // 6s cap with a non-placeholder candidate -> proceeds with 'cap'
     expect(
       evaluateReadinessGate({
         composerFound: true,
         composerInitialized: false,
-        sinceInjectionMs: 4000,
+        composerIsPlaceholder: false,
+        hasNonPlaceholderCandidate: true,
+        sameNodeStableMs: 200,
+        sinceInjectionMs: 6000,
         quietMs: 100,
       }),
     ).toMatchObject({
       satisfied: true,
       fullySatisfied: false,
+      proceedWithAction: true,
       timedOut: true,
       reason: 'cap',
     });
+
+    // 6s cap with only placeholder or no composer -> skips action with 'cap-no-composer'
+    expect(
+      evaluateReadinessGate({
+        composerFound: true,
+        composerInitialized: true,
+        composerIsPlaceholder: true,
+        hasNonPlaceholderCandidate: false,
+        sinceInjectionMs: 6000,
+        quietMs: 900,
+      }),
+    ).toMatchObject({
+      satisfied: false,
+      fullySatisfied: false,
+      proceedWithAction: false,
+      timedOut: true,
+      reason: 'cap-no-composer',
+    });
+  });
+
+  it('enforces all conditions for the 4s single recovery action', () => {
+    expect(RECOVERY_CHECK_DELAY_MS).toBe(4000);
+    const chatgptOrder = ['file-input', 'focused-paste', 'simulated-paste', 'drop'];
+
+    expect(
+      decideRecoveryAction({
+        evidenceStatus: 'confirmed',
+        composerReplaced: true,
+        elapsedSinceFirstActionMs: 4100,
+        actionsExecuted: 1,
+        gateProceedWithAction: true,
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'evidence-already-confirmed' });
+
+    expect(
+      decideRecoveryAction({
+        evidenceStatus: 'none',
+        composerReplaced: false,
+        elapsedSinceFirstActionMs: 4100,
+        actionsExecuted: 1,
+        gateProceedWithAction: true,
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'composer-not-replaced' });
+
+    expect(
+      decideRecoveryAction({
+        evidenceStatus: 'none',
+        composerReplaced: true,
+        elapsedSinceFirstActionMs: 3900,
+        actionsExecuted: 1,
+        gateProceedWithAction: true,
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'before-4s-window' });
+
+    expect(
+      decideRecoveryAction({
+        evidenceStatus: 'none',
+        composerReplaced: true,
+        elapsedSinceFirstActionMs: 4200,
+        actionsExecuted: 2,
+        gateProceedWithAction: true,
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'action-cap-reached' });
+
+    expect(
+      decideRecoveryAction({
+        evidenceStatus: 'none',
+        composerReplaced: true,
+        elapsedSinceFirstActionMs: 4200,
+        actionsExecuted: 1,
+        gateProceedWithAction: false,
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: false, reason: 'no-real-composer-after-gate' });
+
+    // Eligible: picks first configured method that is NOT file-input ('focused-paste')
+    expect(
+      decideRecoveryAction({
+        evidenceStatus: 'none',
+        composerReplaced: true,
+        elapsedSinceFirstActionMs: 4000,
+        actionsExecuted: 1,
+        gateProceedWithAction: true,
+        methodOrder: chatgptOrder,
+      }),
+    ).toEqual({ run: true, method: 'focused-paste' });
   });
 
   it('detects duplicate thumbnail suspicion only when a single action adds 2 or more thumbnails', () => {

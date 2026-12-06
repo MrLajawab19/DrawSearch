@@ -11,7 +11,9 @@ export const LATE_CONFIRMATION_WINDOW_MS = 8000;
 export const COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX = 24;
 export const COMPOSER_ANCESTOR_MAX_LEVELS = 4;
 export const READINESS_QUIET_PERIOD_MS = 500;
-export const READINESS_GATE_CAP_MS = 4000;
+export const READINESS_STABLE_CANDIDATE_MS = 500;
+export const READINESS_GATE_CAP_MS = 6000;
+export const RECOVERY_CHECK_DELAY_MS = 4000;
 export const BACKUP_WAIT_AFTER_FIRST_MS = 6000;
 export const MAX_ACTIONS_PER_DOCUMENT = 2;
 
@@ -265,23 +267,52 @@ export function hasComposerHeightGrown(
 
 export type AttachmentEvidenceKind = 'count' | 'height' | 'both';
 
+export interface EvidenceClassificationInput {
+  thumbBefore: number;
+  thumbAfter: number;
+  heightBefore: number | null | undefined;
+  heightAfter: number | null | undefined;
+  docBefore: number;
+  docAfter: number;
+}
+
+export type EvidenceClassification = 'confirmed' | 'none';
+
+/**
+ * Composer-scoped success classification: confirms ONLY when thumbnail count inside
+ * the composer container grew OR container height grew by >= 24 px.
+ * Document-wide counts (docBefore/docAfter) are diagnostic only and never confirm success.
+ */
+export function classifyEvidence(
+  input: EvidenceClassificationInput,
+  minGrowthPx = COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
+): EvidenceClassification {
+  const thumbIncreased = input.thumbAfter > input.thumbBefore;
+  const heightGrown = hasComposerHeightGrown(
+    input.heightBefore,
+    input.heightAfter,
+    minGrowthPx,
+  );
+  return thumbIncreased || heightGrown ? 'confirmed' : 'none';
+}
+
 export function detectAttachmentEvidence(
-  beforeCount: number,
-  afterCount: number,
+  beforeThumbnails: number,
+  afterThumbnails: number,
   beforeHeightPx: number | null | undefined,
   afterHeightPx: number | null | undefined,
   minGrowthPx = COMPOSER_HEIGHT_GROWTH_THRESHOLD_PX,
 ): AttachmentEvidenceKind | null {
-  const countGrown = didAttachmentCountIncrease(beforeCount, afterCount);
+  const thumbGrown = afterThumbnails > beforeThumbnails;
   const heightGrown = hasComposerHeightGrown(
     beforeHeightPx,
     afterHeightPx,
     minGrowthPx,
   );
-  if (countGrown && heightGrown) {
+  if (thumbGrown && heightGrown) {
     return 'both';
   }
-  if (countGrown) {
+  if (thumbGrown) {
     return 'count';
   }
   if (heightGrown) {
@@ -386,23 +417,79 @@ export function stopLateConfirmation(state: LateConfirmationState): void {
   }
 }
 
+export interface ComposerCandidateDescriptor {
+  id?: string | null;
+  ancestorIds?: ReadonlyArray<string | null | undefined>;
+  ariaHidden?: string | boolean | null;
+  ancestorAriaHidden?: ReadonlyArray<string | boolean | null | undefined>;
+  pointerEvents?: string | null;
+}
+
+/**
+ * Returns true when a composer candidate is a placeholder or non-interactive element:
+ * id or ancestor id contains "pending", element or ancestor is aria-hidden="true",
+ * or computed pointer-events is "none".
+ */
+export function isPlaceholderComposerCandidate(
+  candidate: ComposerCandidateDescriptor,
+): boolean {
+  const id = (candidate.id ?? '').toLowerCase();
+  if (id.includes('pending')) {
+    return true;
+  }
+  if (
+    candidate.ancestorIds?.some((aid) =>
+      (aid ?? '').toLowerCase().includes('pending'),
+    )
+  ) {
+    return true;
+  }
+  if (
+    candidate.ariaHidden === true ||
+    String(candidate.ariaHidden ?? '').toLowerCase() === 'true'
+  ) {
+    return true;
+  }
+  if (
+    candidate.ancestorAriaHidden?.some(
+      (ah) => ah === true || String(ah ?? '').toLowerCase() === 'true',
+    )
+  ) {
+    return true;
+  }
+  if ((candidate.pointerEvents ?? '').toLowerCase() === 'none') {
+    return true;
+  }
+  return false;
+}
+
 export interface ReadinessGateInput {
   composerFound: boolean;
   composerInitialized: boolean;
+  composerIsPlaceholder?: boolean;
+  hasNonPlaceholderCandidate?: boolean;
+  sameNodeStableMs?: number;
   sinceInjectionMs: number;
   quietMs: number;
 }
 
-export type ReadinessGateReason = 'ready-and-quiet' | 'cap' | 'waiting';
+export type ReadinessGateReason =
+  | 'ready-and-quiet'
+  | 'cap'
+  | 'cap-no-composer'
+  | 'waiting';
 
 export interface ReadinessGateDecision {
   satisfied: boolean;
   fullySatisfied: boolean;
+  proceedWithAction: boolean;
   timedOut: boolean;
   reason: ReadinessGateReason;
   details: {
     composerFound: boolean;
     composerInitialized: boolean;
+    composerNotPlaceholder: boolean;
+    stableSatisfied: boolean;
     quietSatisfied: boolean;
   };
 }
@@ -430,27 +517,41 @@ export function isInitializedEditorDescriptor(
 }
 
 /**
- * Pure readiness gate before the first attach action (no readyState wait):
- * Requires composer found & initialized, plus 500ms container mutation quiet period,
- * capped at 4 seconds total from injection.
+ * Pure readiness gate before the first attach action:
+ * Requires non-placeholder initialized composer stable as best candidate for 500ms,
+ * plus 500ms container mutation quiet period, capped at 6 seconds from injection.
+ * At the cap, proceeds only if a non-placeholder candidate exists (else "cap-no-composer").
  */
 export function evaluateReadinessGate(
   input: ReadinessGateInput,
 ): ReadinessGateDecision {
   const composerFound = Boolean(input.composerFound);
   const composerInitialized = Boolean(input.composerInitialized);
+  const composerNotPlaceholder = !input.composerIsPlaceholder;
+  const stableSatisfied =
+    (input.sameNodeStableMs ?? READINESS_STABLE_CANDIDATE_MS) >=
+    READINESS_STABLE_CANDIDATE_MS;
   const quietSatisfied = input.quietMs >= READINESS_QUIET_PERIOD_MS;
 
   const details = {
     composerFound,
     composerInitialized,
+    composerNotPlaceholder,
+    stableSatisfied,
     quietSatisfied,
   };
 
-  if (composerFound && composerInitialized && quietSatisfied) {
+  if (
+    composerFound &&
+    composerInitialized &&
+    composerNotPlaceholder &&
+    stableSatisfied &&
+    quietSatisfied
+  ) {
     return {
       satisfied: true,
       fullySatisfied: true,
+      proceedWithAction: true,
       timedOut: false,
       reason: 'ready-and-quiet',
       details,
@@ -458,11 +559,25 @@ export function evaluateReadinessGate(
   }
 
   if (input.sinceInjectionMs >= READINESS_GATE_CAP_MS) {
+    const hasRealComposer =
+      input.hasNonPlaceholderCandidate ??
+      (composerFound && composerNotPlaceholder);
+    if (hasRealComposer) {
+      return {
+        satisfied: true,
+        fullySatisfied: false,
+        proceedWithAction: true,
+        timedOut: true,
+        reason: 'cap',
+        details,
+      };
+    }
     return {
-      satisfied: true,
+      satisfied: false,
       fullySatisfied: false,
+      proceedWithAction: false,
       timedOut: true,
-      reason: 'cap',
+      reason: 'cap-no-composer',
       details,
     };
   }
@@ -470,6 +585,7 @@ export function evaluateReadinessGate(
   return {
     satisfied: false,
     fullySatisfied: false,
+    proceedWithAction: false,
     timedOut: false,
     reason: 'waiting',
     details,
@@ -482,6 +598,52 @@ export function isDuplicateAttachmentSuspected(
   actionsExecuted: number,
 ): boolean {
   return actionsExecuted === 1 && thumbnailsAfter - thumbnailsBefore >= 2;
+}
+
+export interface RecoveryActionCheckInput {
+  evidenceStatus: EvidenceClassification;
+  composerReplaced: boolean;
+  elapsedSinceFirstActionMs: number;
+  actionsExecuted: number;
+  maxActions?: number;
+  gateProceedWithAction: boolean;
+  methodOrder: ReadonlyArray<string>;
+}
+
+export type RecoveryActionDecision =
+  | { run: true; method: string }
+  | { run: false; reason: string };
+
+/**
+ * Pure recovery decision: runs ONE extra action 4s after the first action ONLY when
+ * composer-scoped evidence is not confirmed, composerReplaced is true, actions < 2,
+ * and readiness gate on the new composer succeeded, using the first non-file-input method.
+ */
+export function decideRecoveryAction(
+  input: RecoveryActionCheckInput,
+): RecoveryActionDecision {
+  const maxActions = input.maxActions ?? MAX_ACTIONS_PER_DOCUMENT;
+  if (input.evidenceStatus === 'confirmed') {
+    return { run: false, reason: 'evidence-already-confirmed' };
+  }
+  if (!input.composerReplaced) {
+    return { run: false, reason: 'composer-not-replaced' };
+  }
+  if (input.elapsedSinceFirstActionMs < RECOVERY_CHECK_DELAY_MS) {
+    return { run: false, reason: 'before-4s-window' };
+  }
+  if (input.actionsExecuted >= maxActions) {
+    return { run: false, reason: 'action-cap-reached' };
+  }
+  if (!input.gateProceedWithAction) {
+    return { run: false, reason: 'no-real-composer-after-gate' };
+  }
+
+  const method = input.methodOrder.find((m) => m !== 'file-input');
+  if (!method) {
+    return { run: false, reason: 'no-non-file-input-method' };
+  }
+  return { run: true, method };
 }
 
 export interface BackupActionCheckInput {
