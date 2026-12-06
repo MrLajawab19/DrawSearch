@@ -15,6 +15,7 @@ export interface PanelVisibilityInput {
   isOcrRunning: boolean;
   hasText: boolean;
   hasQuestion: boolean;
+  hasAiDestination?: boolean;
 }
 
 export interface PanelVisibilityState {
@@ -66,6 +67,8 @@ export function getPanelVisibility(
     };
   }
 
+  const hasAiDestination = input.hasAiDestination !== false;
+
   if (input.mode === 'image') {
     return {
       showPanel: true,
@@ -79,7 +82,7 @@ export function getPanelVisibility(
       showExplainErrorBtn: false,
       showBackToImageBtn: false,
       canSearchGoogle: true,
-      canAskAi: true,
+      canAskAi: hasAiDestination,
       canSelectText: true,
       canCopyImage: true,
     };
@@ -95,10 +98,14 @@ export function getPanelVisibility(
     showReadWithAiBtn: false,
     showCopyTextBtn: true,
     showCopyMarkdownBtn: !input.isOcrRunning && input.hasText && input.isCode,
-    showExplainErrorBtn: !input.isOcrRunning && input.isError,
+    showExplainErrorBtn:
+      hasAiDestination && !input.isOcrRunning && input.isError,
     showBackToImageBtn: true,
     canSearchGoogle: !input.isOcrRunning && input.hasText,
-    canAskAi: !input.isOcrRunning && (input.hasText || input.hasQuestion),
+    canAskAi:
+      hasAiDestination &&
+      !input.isOcrRunning &&
+      (input.hasText || input.hasQuestion),
     canSelectText: false,
     canCopyImage: false,
   };

@@ -5,17 +5,26 @@ import {
 } from '../shared/codeClean';
 import {
   buildAiDestinationLink,
+  buildAiPrompt,
   buildGoogleSearchUrl,
-  DEFAULT_AI_DESTINATION,
-  getDestinationLabel,
   GOOGLE_IMAGE_CLOSE_DELAY_MS,
   GOOGLE_IMAGE_PASTE_MESSAGE,
   IMAGE_COPIED_PASTE_MESSAGE,
   IMAGE_MODE_CLOSE_DELAY_MS,
   READ_WITH_AI_PROMPT,
-  type ActionDestinationId,
-  type AiDestinationId,
+  type BuiltInDestinationId,
 } from '../shared/destinations';
+import {
+  buildUrl,
+  CUSTOM_IMAGE_COPIED_NOTICE_MS,
+  CUSTOM_TEXT_COPIED_NOTICE_MS,
+  formatDestinationButtonLabel,
+  loadDestinationsConfig,
+  MAX_INLINE_DESTINATION_BUTTONS,
+  restoreDefaults,
+  splitInlineAndMoreDestinations,
+  type Destination,
+} from '../shared/destinationsStore';
 import {
   buildExplainErrorPrompt,
   detectError,
@@ -144,7 +153,6 @@ import {
 } from '../shared/imagePrep';
 import { classifySelection } from '../shared/selectionClassifier';
 import { detectQrInImage, isSafeQrOpenUrl } from '../shared/qrDetect';
-import { loadDefaultAiDestination } from '../shared/settings';
 import overlayCss from './overlay.css?inline';
 
 interface SelectionState {
@@ -170,9 +178,8 @@ class DrawSearchOverlay {
   private wordCtx: CanvasRenderingContext2D | null = null;
   private wordFloatingToolbar: HTMLDivElement | null = null;
   private wordTbCopyBtn: HTMLButtonElement | null = null;
-  private wordTbChatgptBtn: HTMLButtonElement | null = null;
-  private wordTbClaudeBtn: HTMLButtonElement | null = null;
-  private wordTbGoogleBtn: HTMLButtonElement | null = null;
+  private wordTbDestSlot: HTMLSpanElement | null = null;
+  private wordTbDestBtns: Array<{ btn: HTMLButtonElement; dest: Destination }> = [];
   private wordTbSelectAllBtn: HTMLButtonElement | null = null;
   private selectionRectEl: HTMLDivElement | null = null;
   private headGlowSprite: HTMLCanvasElement | null = null;
@@ -211,9 +218,12 @@ class DrawSearchOverlay {
   private copyBtnText: HTMLSpanElement | null = null;
   private copyMarkdownBtn: HTMLButtonElement | null = null;
   private copyMarkdownBtnText: HTMLSpanElement | null = null;
-  private googleBtn: HTMLButtonElement | null = null;
-  private claudeBtn: HTMLButtonElement | null = null;
-  private chatgptBtn: HTMLButtonElement | null = null;
+  private destActionsSlot: HTMLSpanElement | null = null;
+  private moreDestWrapper: HTMLDivElement | null = null;
+  private moreDestBtn: HTMLButtonElement | null = null;
+  private moreDestMenu: HTMLDivElement | null = null;
+  private inlineDestBtns: Array<{ btn: HTMLButtonElement; dest: Destination }> = [];
+  private overflowDestBtns: Array<{ btn: HTMLButtonElement; dest: Destination }> = [];
   private explainErrorBtn: HTMLButtonElement | null = null;
   private disclosurePrefixEl: HTMLSpanElement | null = null;
   private disclosureDestinationEl: HTMLElement | null = null;
@@ -266,7 +276,8 @@ class DrawSearchOverlay {
   private isOcrRunning = false;
   private isLowQualityOcr = false;
   private isCodeDetected = false;
-  private defaultAiDestination: AiDestinationId = DEFAULT_AI_DESTINATION;
+  private destinations: Destination[] = restoreDefaults();
+  private defaultDestinationId: string | null = 'claude';
 
   private rawOcrText = '';
   private latestCleanResult: CleanTextResult | null = null;
@@ -327,9 +338,7 @@ class DrawSearchOverlay {
       <canvas id="word-selection-canvas"></canvas>
       <div id="word-floating-toolbar" class="word-floating-toolbar hidden" role="toolbar" aria-label="Word selection actions">
         <button id="word-tb-copy" class="word-tb-btn primary" type="button">Copy</button>
-        <button id="word-tb-chatgpt" class="word-tb-btn" type="button">Ask ChatGPT</button>
-        <button id="word-tb-claude" class="word-tb-btn" type="button">Ask Claude</button>
-        <button id="word-tb-google" class="word-tb-btn" type="button">Search Google</button>
+        <span id="word-tb-dest-slot" class="dest-actions-slot"></span>
         <button id="word-tb-select-all" class="word-tb-btn" type="button">Select all</button>
       </div>
       <div id="status-hint">
@@ -413,9 +422,7 @@ class DrawSearchOverlay {
           <button id="copy-btn" class="action-btn primary hidden" type="button" title="Copy text (Enter or Ctrl+C)">
             <span id="copy-btn-text">Copy text</span>
           </button>
-          <button id="chatgpt-btn" class="action-btn" type="button" data-dest="chatgpt">Ask ChatGPT</button>
-          <button id="claude-btn" class="action-btn" type="button" data-dest="claude">Ask Claude</button>
-          <button id="google-btn" class="action-btn" type="button" data-dest="google">Search Google</button>
+          <span id="dest-actions-slot" class="dest-actions-slot"></span>
           <button id="read-with-ai-btn" class="action-btn" type="button" title="Copy image and ask your default AI to transcribe all text">Read with AI</button>
           <button id="explain-error-btn" class="action-btn explain-highlight hidden" type="button">Explain error</button>
           <button id="copy-markdown-btn" class="action-btn hidden" type="button" title="Copy as fenced Markdown code block">
@@ -455,15 +462,9 @@ class DrawSearchOverlay {
     this.wordTbCopyBtn = shadow.getElementById(
       'word-tb-copy',
     ) as HTMLButtonElement | null;
-    this.wordTbChatgptBtn = shadow.getElementById(
-      'word-tb-chatgpt',
-    ) as HTMLButtonElement | null;
-    this.wordTbClaudeBtn = shadow.getElementById(
-      'word-tb-claude',
-    ) as HTMLButtonElement | null;
-    this.wordTbGoogleBtn = shadow.getElementById(
-      'word-tb-google',
-    ) as HTMLButtonElement | null;
+    this.wordTbDestSlot = shadow.getElementById(
+      'word-tb-dest-slot',
+    ) as HTMLSpanElement | null;
     this.wordTbSelectAllBtn = shadow.getElementById(
       'word-tb-select-all',
     ) as HTMLButtonElement | null;
@@ -577,15 +578,9 @@ class DrawSearchOverlay {
     this.explainErrorBtn = shadow.getElementById(
       'explain-error-btn',
     ) as HTMLButtonElement | null;
-    this.chatgptBtn = shadow.getElementById(
-      'chatgpt-btn',
-    ) as HTMLButtonElement | null;
-    this.claudeBtn = shadow.getElementById(
-      'claude-btn',
-    ) as HTMLButtonElement | null;
-    this.googleBtn = shadow.getElementById(
-      'google-btn',
-    ) as HTMLButtonElement | null;
+    this.destActionsSlot = shadow.getElementById(
+      'dest-actions-slot',
+    ) as HTMLSpanElement | null;
     this.disclosurePrefixEl = shadow.getElementById(
       'disclosure-prefix',
     ) as HTMLSpanElement | null;
@@ -606,9 +601,10 @@ class DrawSearchOverlay {
     document.documentElement.appendChild(host);
 
     this.resizeCanvas();
+    this.renderDestinationButtons();
     this.bindEvents();
     this.updateDefaultAiLabels();
-    void this.refreshDefaultAiDestination();
+    void this.refreshDestinationsConfig();
   }
 
   private applyStyleVariables(root: HTMLElement): void {
@@ -677,21 +673,237 @@ class DrawSearchOverlay {
     return sprite;
   }
 
-  private async refreshDefaultAiDestination(): Promise<void> {
-    const dest = await loadDefaultAiDestination();
+  private getDefaultAiDestination(): Destination | null {
+    if (this.defaultDestinationId) {
+      const exact = this.destinations.find(
+        (d) => d.id === this.defaultDestinationId && d.kind === 'ai',
+      );
+      if (exact) {
+        return exact;
+      }
+    }
+    return this.destinations.find((d) => d.kind === 'ai') ?? null;
+  }
+
+  private isMoreMenuOpen(): boolean {
+    return Boolean(
+      this.moreDestMenu && !this.moreDestMenu.classList.contains('hidden'),
+    );
+  }
+
+  private openMoreMenu(focusFirstItem = false): void {
+    if (!this.moreDestMenu || !this.moreDestBtn) {
+      return;
+    }
+    this.moreDestMenu.classList.remove('hidden');
+    this.moreDestBtn.setAttribute('aria-expanded', 'true');
+    if (focusFirstItem) {
+      const firstEnabled = this.overflowDestBtns.find(
+        (entry) => !entry.btn.disabled,
+      );
+      firstEnabled?.btn.focus();
+    }
+  }
+
+  private closeMoreMenu(returnFocus = false): void {
+    if (this.moreDestMenu) {
+      this.moreDestMenu.classList.add('hidden');
+    }
+    if (this.moreDestBtn) {
+      this.moreDestBtn.setAttribute('aria-expanded', 'false');
+      if (returnFocus) {
+        this.moreDestBtn.focus();
+      }
+    }
+  }
+
+  private renderDestinationButtons(): void {
+    this.closeMoreMenu(false);
+    this.inlineDestBtns = [];
+    this.overflowDestBtns = [];
+    this.wordTbDestBtns = [];
+    this.moreDestWrapper = null;
+    this.moreDestBtn = null;
+    this.moreDestMenu = null;
+
+    if (this.destActionsSlot) {
+      this.destActionsSlot.replaceChildren();
+      const { inline, overflow } = splitInlineAndMoreDestinations(
+        this.destinations,
+        MAX_INLINE_DESTINATION_BUTTONS,
+      );
+
+      for (const dest of inline) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'action-btn dest-action-btn';
+        btn.dataset.destId = dest.id;
+        btn.textContent = formatDestinationButtonLabel(dest);
+        btn.addEventListener('click', () => {
+          void this.handleDestinationClick(dest);
+        });
+        btn.addEventListener('mouseenter', () => {
+          this.setDisclosureDestination(dest);
+        });
+        btn.addEventListener('focus', () => {
+          this.setDisclosureDestination(dest);
+        });
+        btn.addEventListener('mouseleave', this.onActionLeave);
+        btn.addEventListener('blur', this.onActionLeave);
+        this.destActionsSlot.appendChild(btn);
+        this.inlineDestBtns.push({ btn, dest });
+      }
+
+      if (overflow.length > 0) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'more-dest-wrapper';
+
+        const moreBtn = document.createElement('button');
+        moreBtn.id = 'more-dest-btn';
+        moreBtn.type = 'button';
+        moreBtn.className = 'action-btn';
+        moreBtn.textContent = 'More ▾';
+        moreBtn.setAttribute('aria-haspopup', 'menu');
+        moreBtn.setAttribute('aria-expanded', 'false');
+        moreBtn.setAttribute('aria-controls', 'more-dest-menu');
+
+        const menu = document.createElement('div');
+        menu.id = 'more-dest-menu';
+        menu.className = 'more-dest-menu hidden';
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('aria-label', 'More destinations');
+
+        moreBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.isMoreMenuOpen()) {
+            this.closeMoreMenu(false);
+          } else {
+            this.openMoreMenu(false);
+          }
+        });
+        moreBtn.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            this.openMoreMenu(true);
+          }
+        });
+
+        for (const dest of overflow) {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'more-dest-item';
+          item.setAttribute('role', 'menuitem');
+          item.tabIndex = -1;
+          item.dataset.destId = dest.id;
+          item.textContent = formatDestinationButtonLabel(dest);
+          item.addEventListener('click', () => {
+            this.closeMoreMenu(false);
+            void this.handleDestinationClick(dest);
+          });
+          item.addEventListener('mouseenter', () => {
+            this.setDisclosureDestination(dest);
+          });
+          item.addEventListener('focus', () => {
+            this.setDisclosureDestination(dest);
+          });
+          item.addEventListener('mouseleave', this.onActionLeave);
+          menu.appendChild(item);
+          this.overflowDestBtns.push({ btn: item, dest });
+        }
+
+        menu.addEventListener('keydown', this.onMoreMenuKeyDown);
+        wrapper.appendChild(moreBtn);
+        wrapper.appendChild(menu);
+        this.destActionsSlot.appendChild(wrapper);
+
+        this.moreDestWrapper = wrapper;
+        this.moreDestBtn = moreBtn;
+        this.moreDestMenu = menu;
+      }
+    }
+
+    if (this.wordTbDestSlot) {
+      this.wordTbDestSlot.replaceChildren();
+      for (const dest of this.destinations.slice(0, 3)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'word-tb-btn';
+        btn.dataset.destId = dest.id;
+        btn.textContent = formatDestinationButtonLabel(dest);
+        btn.addEventListener('click', () => {
+          void this.handleDestinationClick(dest);
+        });
+        btn.addEventListener('mouseenter', () => {
+          this.setDisclosureDestination(dest);
+        });
+        btn.addEventListener('focus', () => {
+          this.setDisclosureDestination(dest);
+        });
+        btn.addEventListener('mouseleave', this.onActionLeave);
+        this.wordTbDestSlot.appendChild(btn);
+        this.wordTbDestBtns.push({ btn, dest });
+      }
+    }
+
+    this.applyPanelVisibility();
+  }
+
+  private onMoreMenuKeyDown = (event: KeyboardEvent): void => {
+    const enabledItems = this.overflowDestBtns
+      .map((entry) => entry.btn)
+      .filter((btn) => !btn.disabled);
+    if (enabledItems.length === 0) {
+      return;
+    }
+
+    const activeEl = this.shadow?.activeElement as HTMLElement | null;
+    const currentIdx = enabledItems.indexOf(activeEl as HTMLButtonElement);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      event.stopPropagation();
+      const nextIdx =
+        currentIdx === -1 ? 0 : (currentIdx + 1) % enabledItems.length;
+      enabledItems[nextIdx]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopPropagation();
+      const prevIdx =
+        currentIdx <= 0 ? enabledItems.length - 1 : currentIdx - 1;
+      enabledItems[prevIdx]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      event.stopPropagation();
+      enabledItems[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      event.stopPropagation();
+      enabledItems[enabledItems.length - 1]?.focus();
+    } else if (event.key === 'Tab') {
+      this.closeMoreMenu(false);
+    }
+  };
+
+  private async refreshDestinationsConfig(): Promise<void> {
+    const config = await loadDestinationsConfig();
     if (!this.isOpen()) {
       return;
     }
-    this.defaultAiDestination = dest;
+    this.destinations = config.destinations;
+    this.defaultDestinationId = config.defaultDestinationId;
+    this.renderDestinationButtons();
     this.updateDefaultAiLabels();
   }
 
   private updateDefaultAiLabels(): void {
-    const defaultLabel = getDestinationLabel(this.defaultAiDestination);
+    const defaultDest = this.getDefaultAiDestination();
     if (this.questionInput) {
-      this.questionInput.placeholder = `Optional question (Enter → Ask ${defaultLabel})...`;
+      this.questionInput.placeholder = defaultDest
+        ? `Optional question (Enter → Ask ${defaultDest.name})...`
+        : 'Optional question...';
     }
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(defaultDest);
     this.updateFooterHint();
   }
 
@@ -699,12 +911,22 @@ class DrawSearchOverlay {
     if (!this.footerHintEl) {
       return;
     }
-    const defaultLabel = getDestinationLabel(this.defaultAiDestination);
+    const defaultDest = this.getDefaultAiDestination();
+    const enterHint = defaultDest
+      ? ` · <kbd>Enter</kbd> in question asks ${this.escapeHtml(defaultDest.name)}`
+      : '';
     if (this.panelMode === 'text') {
-      this.footerHintEl.innerHTML = `<kbd>Enter</kbd> / <kbd>Ctrl+C</kbd> copy text · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> back to image`;
+      this.footerHintEl.innerHTML = `<kbd>Enter</kbd> / <kbd>Ctrl+C</kbd> copy text${enterHint} · <kbd>Esc</kbd> back to image`;
     } else {
-      this.footerHintEl.innerHTML = `<kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> clears selection`;
+      this.footerHintEl.innerHTML = `<kbd>Ctrl+C</kbd> copy image${enterHint} · <kbd>Esc</kbd> clears selection`;
     }
+  }
+
+  private escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
   }
 
   private clearReadjustOcrTimer(): void {
@@ -787,9 +1009,8 @@ class DrawSearchOverlay {
     this.wordCtx = null;
     this.wordFloatingToolbar = null;
     this.wordTbCopyBtn = null;
-    this.wordTbChatgptBtn = null;
-    this.wordTbClaudeBtn = null;
-    this.wordTbGoogleBtn = null;
+    this.wordTbDestSlot = null;
+    this.wordTbDestBtns = [];
     this.wordTbSelectAllBtn = null;
     this.selectionRectEl = null;
     this.resultPanel = null;
@@ -826,10 +1047,13 @@ class DrawSearchOverlay {
     this.copyBtnText = null;
     this.copyMarkdownBtn = null;
     this.copyMarkdownBtnText = null;
+    this.destActionsSlot = null;
+    this.moreDestWrapper = null;
+    this.moreDestBtn = null;
+    this.moreDestMenu = null;
+    this.inlineDestBtns = [];
+    this.overflowDestBtns = [];
     this.explainErrorBtn = null;
-    this.chatgptBtn = null;
-    this.claudeBtn = null;
-    this.googleBtn = null;
     this.disclosurePrefixEl = null;
     this.disclosureDestinationEl = null;
     this.disclosureSuffixEl = null;
@@ -1205,14 +1429,8 @@ class DrawSearchOverlay {
       this.wordTbCopyBtn.classList.remove('copied');
       this.wordTbCopyBtn.textContent = 'Copy';
     }
-    if (this.wordTbChatgptBtn) {
-      this.wordTbChatgptBtn.disabled = !hasSelectedText;
-    }
-    if (this.wordTbClaudeBtn) {
-      this.wordTbClaudeBtn.disabled = !hasSelectedText;
-    }
-    if (this.wordTbGoogleBtn) {
-      this.wordTbGoogleBtn.disabled = !hasSelectedText;
+    for (const entry of this.wordTbDestBtns) {
+      entry.btn.disabled = !hasSelectedText;
     }
 
     if (this.ocrStatusText && !this.isOcrRunning) {
@@ -1310,8 +1528,9 @@ class DrawSearchOverlay {
     }
     this.selectTextBtn?.classList.remove('recommended');
     this.selectTextBtn?.classList.add('primary');
-    this.chatgptBtn?.classList.remove('recommended');
-    this.claudeBtn?.classList.remove('recommended');
+    for (const entry of this.inlineDestBtns) {
+      entry.btn.classList.remove('recommended');
+    }
   }
 
   private clearSelection(): void {
@@ -1357,8 +1576,9 @@ class DrawSearchOverlay {
     if (this.questionInput) {
       this.questionInput.value = '';
     }
+    this.closeMoreMenu(false);
     this.applyPanelVisibility();
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(this.getDefaultAiDestination());
   }
 
   private renderActiveStroke(): void {
@@ -1754,6 +1974,7 @@ class DrawSearchOverlay {
   private applyPanelVisibility = (): void => {
     const hasText = (this.extractedTextArea?.value.trim().length ?? 0) > 0;
     const hasQuestion = (this.questionInput?.value.trim().length ?? 0) > 0;
+    const defaultAi = this.getDefaultAiDestination();
 
     const vis = getPanelVisibility({
       mode: this.panelMode,
@@ -1763,6 +1984,7 @@ class DrawSearchOverlay {
       isOcrRunning: this.isOcrRunning,
       hasText,
       hasQuestion,
+      hasAiDestination: defaultAi !== null,
     });
 
     if (this.resultPanel) {
@@ -1788,6 +2010,9 @@ class DrawSearchOverlay {
     }
     if (this.readWithAiBtn) {
       this.readWithAiBtn.disabled = !vis.canAskAi;
+      this.readWithAiBtn.title = defaultAi
+        ? `Copy image and ask ${defaultAi.name} to transcribe all text`
+        : 'Add an AI destination in Settings to use Read with AI';
     }
     if (this.copyBtn) {
       this.copyBtn.disabled = !hasText || this.isOcrRunning;
@@ -1795,14 +2020,31 @@ class DrawSearchOverlay {
     if (this.copyMarkdownBtn) {
       this.copyMarkdownBtn.disabled = !hasText || this.isOcrRunning;
     }
-    if (this.googleBtn) {
-      this.googleBtn.disabled = !vis.canSearchGoogle;
+
+    const isDestDisabled = (dest: Destination): boolean => {
+      if (this.panelMode !== 'text') {
+        return false;
+      }
+      if (this.isOcrRunning) {
+        return true;
+      }
+      return dest.kind === 'search' ? !hasText : !(hasText || hasQuestion);
+    };
+
+    for (const entry of this.inlineDestBtns) {
+      entry.btn.disabled = isDestDisabled(entry.dest);
     }
-    if (this.claudeBtn) {
-      this.claudeBtn.disabled = !vis.canAskAi;
+    let anyOverflowEnabled = false;
+    for (const entry of this.overflowDestBtns) {
+      const disabled = isDestDisabled(entry.dest);
+      entry.btn.disabled = disabled;
+      if (!disabled) {
+        anyOverflowEnabled = true;
+      }
     }
-    if (this.chatgptBtn) {
-      this.chatgptBtn.disabled = !vis.canAskAi;
+    if (this.moreDestBtn) {
+      this.moreDestBtn.disabled =
+        this.overflowDestBtns.length === 0 || !anyOverflowEnabled;
     }
 
     this.updateCodeUiControls();
@@ -1825,9 +2067,19 @@ class DrawSearchOverlay {
     }
   }
 
-  private setDisclosureDestination(dest: ActionDestinationId): void {
-    const label = getDestinationLabel(dest);
-    this.applyDisclosureParts(buildDisclosureText(this.panelMode, label));
+  private setDisclosureDestination(dest: Destination | null): void {
+    if (!dest) {
+      this.applyDisclosureParts({
+        prefix:
+          this.panelMode === 'image'
+            ? 'Copies selection PNG to clipboard only when you click.'
+            : 'Acts on extracted text only when you click.',
+        destination: '',
+        suffix: '',
+      });
+      return;
+    }
+    this.applyDisclosureParts(buildDisclosureText(this.panelMode, dest.name));
   }
 
   private setCopyImageDisclosure(): void {
@@ -1908,8 +2160,14 @@ class DrawSearchOverlay {
 
     this.selectTextBtn?.classList.toggle('recommended', result.kind === 'text');
     this.selectTextBtn?.classList.toggle('primary', result.kind !== 'photo');
-    this.chatgptBtn?.classList.toggle('recommended', result.kind === 'photo');
-    this.claudeBtn?.classList.toggle('recommended', result.kind === 'photo');
+    for (const entry of this.inlineDestBtns) {
+      entry.btn.classList.toggle(
+        'recommended',
+        result.kind === 'photo' &&
+          (entry.dest.builtInKey === 'chatgpt' ||
+            entry.dest.builtInKey === 'claude'),
+      );
+    }
 
     console.debug('[DrawSearch][classifier]', {
       kind: result.kind,
@@ -2019,8 +2277,9 @@ class DrawSearchOverlay {
     }
     this.updateSmallSelectionHint();
 
+    this.closeMoreMenu(false);
     this.applyPanelVisibility();
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(this.getDefaultAiDestination());
     this.positionResultPanel(this.selectionState.cssBoundingBox, 'mode-switch');
   }
 
@@ -2090,8 +2349,9 @@ class DrawSearchOverlay {
       this.copyMarkdownBtnText.textContent = 'Copy Markdown';
     }
 
+    this.closeMoreMenu(false);
     this.applyPanelVisibility();
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(this.getDefaultAiDestination());
     this.positionResultPanel(
       cssBoundingBox,
       preserveExistingText ? 'ocr-rerun' : 'mode-switch',
@@ -2534,7 +2794,10 @@ class DrawSearchOverlay {
     }
   };
 
-  private async openDestinationTab(url: string): Promise<void> {
+  private async openDestinationTab(
+    url: string,
+    requireHttps = false,
+  ): Promise<void> {
     const res = await chrome.runtime.sendMessage<
       ExtensionMessage,
       OpenTabResponse
@@ -2542,14 +2805,16 @@ class DrawSearchOverlay {
       target: 'background',
       type: 'DRAWSEARCH_OPEN_TAB',
       url,
+      requireHttps,
     });
     if (!res?.ok) {
       throw new Error(res?.error || 'Failed to open destination tab');
     }
   }
 
-  private handleImageDestinationClick = async (
-    destinationId: ActionDestinationId,
+  private handleBuiltInImageDestinationClick = async (
+    destinationId: BuiltInDestinationId,
+    destinationLabel: string,
     questionOverride?: string,
   ): Promise<void> => {
     if (!this.selectionState.active) {
@@ -2592,7 +2857,7 @@ class DrawSearchOverlay {
 
       if (res.autoAttachAttempted) {
         this.showPasteNotice(
-          `Opening ${getDestinationLabel(destinationId)} to attach image...`,
+          `Opening ${destinationLabel} to attach image...`,
           false,
         );
         this.scheduleClose(1200);
@@ -2606,7 +2871,41 @@ class DrawSearchOverlay {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (this.ocrStatusText) {
-        this.ocrStatusText.textContent = `Open ${getDestinationLabel(destinationId)} failed`;
+        this.ocrStatusText.textContent = `Open ${destinationLabel} failed`;
+      }
+      if (this.ocrTimingText) {
+        this.ocrTimingText.textContent = message;
+      }
+    }
+  };
+
+  private handleCustomImageDestinationClick = async (
+    dest: Destination,
+    questionOverride?: string,
+  ): Promise<void> => {
+    if (!this.selectionState.active) {
+      return;
+    }
+
+    const questionText =
+      questionOverride !== undefined
+        ? questionOverride
+        : (this.questionInput?.value ?? '');
+
+    try {
+      // Copy PNG synchronously inside click handler
+      await this.writeSelectionPngToClipboard();
+      const built = buildUrl(dest.urlTemplate, questionText);
+      await this.openDestinationTab(built.url, true);
+      this.showPasteNotice(
+        `Image copied. Press Ctrl+V on ${dest.name}.`,
+        true,
+      );
+      this.scheduleClose(CUSTOM_IMAGE_COPIED_NOTICE_MS);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (this.ocrStatusText) {
+        this.ocrStatusText.textContent = `Open ${dest.name} failed`;
       }
       if (this.ocrTimingText) {
         this.ocrTimingText.textContent = message;
@@ -2634,7 +2933,7 @@ class DrawSearchOverlay {
     }
 
     try {
-      await this.openDestinationTab(url);
+      await this.openDestinationTab(url, true);
       this.close();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -2647,8 +2946,8 @@ class DrawSearchOverlay {
     }
   };
 
-  private async sendPromptToAiDestination(
-    destinationId: AiDestinationId,
+  private async sendPromptToBuiltInAi(
+    destinationId: 'claude' | 'chatgpt',
     text: string,
     question?: string,
   ): Promise<void> {
@@ -2660,7 +2959,7 @@ class DrawSearchOverlay {
     await this.writePlainTextToClipboard(link.prompt);
 
     try {
-      await this.openDestinationTab(link.url);
+      await this.openDestinationTab(link.url, true);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (this.ocrStatusText) {
@@ -2682,31 +2981,93 @@ class DrawSearchOverlay {
     }
   }
 
-  private handleAskAi = async (destinationId: AiDestinationId): Promise<void> => {
+  private async sendTextToCustomDestination(
+    dest: Destination,
+    text: string,
+    question?: string,
+  ): Promise<void> {
+    const cleanQ = (question ?? '').trim();
+    const cleanText = text.trim();
+    const payload =
+      dest.kind === 'ai'
+        ? buildAiPrompt(cleanText, cleanQ)
+        : cleanQ && cleanText
+          ? `${cleanQ} ${cleanText}`
+          : cleanText || cleanQ;
+    if (!payload) {
+      return;
+    }
+
+    const built = buildUrl(dest.urlTemplate, payload);
+    if (!built.usedPrefill) {
+      await this.writePlainTextToClipboard(payload);
+    }
+
+    try {
+      await this.openDestinationTab(built.url, true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (this.ocrStatusText) {
+        this.ocrStatusText.textContent = `Open ${dest.name} failed`;
+      }
+      if (this.ocrTimingText) {
+        this.ocrTimingText.textContent = message;
+      }
+      return;
+    }
+
+    if (!built.usedPrefill) {
+      this.showPasteNotice(
+        `Text copied. Press Ctrl+V on ${dest.name}.`,
+        true,
+      );
+      this.scheduleClose(CUSTOM_TEXT_COPIED_NOTICE_MS);
+    } else {
+      this.close();
+    }
+  }
+
+  private handleDestinationClick = async (
+    dest: Destination,
+    questionOverride?: string,
+  ): Promise<void> => {
     if (this.panelMode === 'image') {
-      await this.handleImageDestinationClick(destinationId);
+      if (dest.builtInKey) {
+        await this.handleBuiltInImageDestinationClick(
+          dest.builtInKey,
+          dest.name,
+          questionOverride,
+        );
+      } else {
+        await this.handleCustomImageDestinationClick(dest, questionOverride);
+      }
       return;
     }
 
     const text = this.extractedTextArea?.value ?? '';
-    const question = this.questionInput?.value ?? '';
-    await this.sendPromptToAiDestination(destinationId, text, question);
-  };
-
-  private handleGoogleAction = async (): Promise<void> => {
-    if (this.panelMode === 'image') {
-      await this.handleImageDestinationClick('google');
-      return;
+    const question =
+      questionOverride !== undefined
+        ? questionOverride
+        : (this.questionInput?.value ?? '');
+    if (dest.builtInKey === 'google') {
+      await this.handleSearchGoogleText();
+    } else if (
+      dest.builtInKey === 'chatgpt' ||
+      dest.builtInKey === 'claude'
+    ) {
+      await this.sendPromptToBuiltInAi(dest.builtInKey, text, question);
+    } else {
+      await this.sendTextToCustomDestination(dest, text, question);
     }
-    await this.handleSearchGoogleText();
   };
 
   /**
    * FR-AI-6, FR-ACB-4: Builds Explain Error prompt and sends to user's default AI destination.
    */
   private handleExplainError = async (): Promise<void> => {
+    const defaultDest = this.getDefaultAiDestination();
     const text = this.extractedTextArea?.value ?? '';
-    if (!text.trim()) {
+    if (!defaultDest || !text.trim()) {
       return;
     }
     const langForPrompt =
@@ -2714,7 +3075,14 @@ class DrawSearchOverlay {
         ? this.detectedLanguage
         : this.detectedError.kind || 'unknown';
     const prompt = buildExplainErrorPrompt(text, langForPrompt);
-    await this.sendPromptToAiDestination(this.defaultAiDestination, prompt);
+    if (
+      defaultDest.builtInKey === 'chatgpt' ||
+      defaultDest.builtInKey === 'claude'
+    ) {
+      await this.sendPromptToBuiltInAi(defaultDest.builtInKey, prompt);
+    } else {
+      await this.sendTextToCustomDestination(defaultDest, prompt);
+    }
   };
 
   private syncPhysicalFromCss(cssBoundingBox: BoundingBox): void {
@@ -3321,6 +3689,14 @@ class DrawSearchOverlay {
     ) {
       return this.extractedTextArea;
     }
+    const active = this.shadow?.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      this.resultPanel &&
+      this.resultPanel.contains(active)
+    ) {
+      return active;
+    }
     return null;
   }
 
@@ -3328,6 +3704,10 @@ class DrawSearchOverlay {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (this.isMoreMenuOpen()) {
+        this.closeMoreMenu(true);
+        return;
+      }
       const action = getEscapeAction(this.panelMode);
       if (action === 'to-image') {
         this.returnToImageMode();
@@ -3354,7 +3734,10 @@ class DrawSearchOverlay {
       if (focusedControl === this.questionInput && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        void this.handleAskAi(this.defaultAiDestination);
+        const defaultDest = this.getDefaultAiDestination();
+        if (defaultDest) {
+          void this.handleDestinationClick(defaultDest);
+        }
         return;
       }
 
@@ -3475,7 +3858,8 @@ class DrawSearchOverlay {
   };
 
   private handleReadWithAi = async (): Promise<void> => {
-    if (!this.selectionState.active) {
+    const defaultDest = this.getDefaultAiDestination();
+    if (!this.selectionState.active || !defaultDest) {
       return;
     }
     if (this.panelMode !== 'image') {
@@ -3484,10 +3868,7 @@ class DrawSearchOverlay {
     if (this.questionInput) {
       this.questionInput.value = READ_WITH_AI_PROMPT;
     }
-    await this.handleImageDestinationClick(
-      this.defaultAiDestination,
-      READ_WITH_AI_PROMPT,
-    );
+    await this.handleDestinationClick(defaultDest, READ_WITH_AI_PROMPT);
   };
 
   private onReadWithAiClick = (): void => {
@@ -3499,7 +3880,7 @@ class DrawSearchOverlay {
   };
 
   private onReadWithAiHover = (): void =>
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(this.getDefaultAiDestination());
 
   private onSelectTextClick = (): void => {
     void this.executeOcrForSelection();
@@ -3523,27 +3904,27 @@ class DrawSearchOverlay {
     void this.handleExplainError();
   };
 
-  private onGoogleClick = (): void => {
-    void this.handleGoogleAction();
-  };
-
-  private onClaudeClick = (): void => {
-    void this.handleAskAi('claude');
-  };
-
-  private onChatgptClick = (): void => {
-    void this.handleAskAi('chatgpt');
-  };
-
-  private onGoogleHover = (): void => this.setDisclosureDestination('google');
-  private onClaudeHover = (): void => this.setDisclosureDestination('claude');
-  private onChatgptHover = (): void => this.setDisclosureDestination('chatgpt');
   private onExplainErrorHover = (): void =>
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(this.getDefaultAiDestination());
   private onActionLeave = (): void =>
-    this.setDisclosureDestination(this.defaultAiDestination);
+    this.setDisclosureDestination(this.getDefaultAiDestination());
+
+  private onOverlayRootCapturePointerDown = (e: PointerEvent): void => {
+    if (
+      this.isMoreMenuOpen() &&
+      this.moreDestWrapper &&
+      !e.composedPath().includes(this.moreDestWrapper)
+    ) {
+      this.closeMoreMenu(false);
+    }
+  };
 
   private bindEvents(): void {
+    this.overlayRoot?.addEventListener(
+      'pointerdown',
+      this.onOverlayRootCapturePointerDown,
+      { capture: true },
+    );
     this.overlayRoot?.addEventListener('pointerdown', this.onPointerDown);
     this.overlayRoot?.addEventListener(
       'lostpointercapture',
@@ -3588,48 +3969,18 @@ class DrawSearchOverlay {
     this.tryReadWithAiBtn?.addEventListener('click', this.onTryReadWithAiClick);
     this.copyBtn?.addEventListener('click', this.onCopyClick);
     this.wordTbCopyBtn?.addEventListener('click', this.onCopyClick);
-    this.wordTbChatgptBtn?.addEventListener('click', this.onChatgptClick);
-    this.wordTbClaudeBtn?.addEventListener('click', this.onClaudeClick);
-    this.wordTbGoogleBtn?.addEventListener('click', this.onGoogleClick);
     this.wordTbSelectAllBtn?.addEventListener('click', this.selectAllWords);
     this.copyMarkdownBtn?.addEventListener('click', this.onCopyMarkdownClick);
     this.explainErrorBtn?.addEventListener('click', this.onExplainErrorClick);
-    this.googleBtn?.addEventListener('click', this.onGoogleClick);
-    this.claudeBtn?.addEventListener('click', this.onClaudeClick);
-    this.chatgptBtn?.addEventListener('click', this.onChatgptClick);
 
     this.copyImageBtn?.addEventListener('mouseenter', this.onCopyImageHover);
     this.copyImageBtn?.addEventListener('focus', this.onCopyImageHover);
     this.copyImageBtn?.addEventListener('mouseleave', this.onActionLeave);
     this.copyImageBtn?.addEventListener('blur', this.onActionLeave);
 
-    this.googleBtn?.addEventListener('mouseenter', this.onGoogleHover);
-    this.googleBtn?.addEventListener('focus', this.onGoogleHover);
-    this.googleBtn?.addEventListener('mouseleave', this.onActionLeave);
-
-    this.claudeBtn?.addEventListener('mouseenter', this.onClaudeHover);
-    this.claudeBtn?.addEventListener('focus', this.onClaudeHover);
-    this.claudeBtn?.addEventListener('mouseleave', this.onActionLeave);
-
-    this.chatgptBtn?.addEventListener('mouseenter', this.onChatgptHover);
-    this.chatgptBtn?.addEventListener('focus', this.onChatgptHover);
-    this.chatgptBtn?.addEventListener('mouseleave', this.onActionLeave);
-
     this.readWithAiBtn?.addEventListener('mouseenter', this.onReadWithAiHover);
     this.readWithAiBtn?.addEventListener('focus', this.onReadWithAiHover);
     this.readWithAiBtn?.addEventListener('mouseleave', this.onActionLeave);
-
-    this.wordTbChatgptBtn?.addEventListener('mouseenter', this.onChatgptHover);
-    this.wordTbChatgptBtn?.addEventListener('focus', this.onChatgptHover);
-    this.wordTbChatgptBtn?.addEventListener('mouseleave', this.onActionLeave);
-
-    this.wordTbClaudeBtn?.addEventListener('mouseenter', this.onClaudeHover);
-    this.wordTbClaudeBtn?.addEventListener('focus', this.onClaudeHover);
-    this.wordTbClaudeBtn?.addEventListener('mouseleave', this.onActionLeave);
-
-    this.wordTbGoogleBtn?.addEventListener('mouseenter', this.onGoogleHover);
-    this.wordTbGoogleBtn?.addEventListener('focus', this.onGoogleHover);
-    this.wordTbGoogleBtn?.addEventListener('mouseleave', this.onActionLeave);
 
     this.explainErrorBtn?.addEventListener(
       'mouseenter',
@@ -3644,6 +3995,11 @@ class DrawSearchOverlay {
   }
 
   private unbindEvents(): void {
+    this.overlayRoot?.removeEventListener(
+      'pointerdown',
+      this.onOverlayRootCapturePointerDown,
+      { capture: true },
+    );
     this.overlayRoot?.removeEventListener('pointerdown', this.onPointerDown);
     this.overlayRoot?.removeEventListener(
       'lostpointercapture',
@@ -3702,9 +4058,6 @@ class DrawSearchOverlay {
     );
     this.copyBtn?.removeEventListener('click', this.onCopyClick);
     this.wordTbCopyBtn?.removeEventListener('click', this.onCopyClick);
-    this.wordTbChatgptBtn?.removeEventListener('click', this.onChatgptClick);
-    this.wordTbClaudeBtn?.removeEventListener('click', this.onClaudeClick);
-    this.wordTbGoogleBtn?.removeEventListener('click', this.onGoogleClick);
     this.wordTbSelectAllBtn?.removeEventListener('click', this.selectAllWords);
     this.copyMarkdownBtn?.removeEventListener(
       'click',
@@ -3714,42 +4067,15 @@ class DrawSearchOverlay {
       'click',
       this.onExplainErrorClick,
     );
-    this.googleBtn?.removeEventListener('click', this.onGoogleClick);
-    this.claudeBtn?.removeEventListener('click', this.onClaudeClick);
-    this.chatgptBtn?.removeEventListener('click', this.onChatgptClick);
 
     this.copyImageBtn?.removeEventListener('mouseenter', this.onCopyImageHover);
     this.copyImageBtn?.removeEventListener('focus', this.onCopyImageHover);
     this.copyImageBtn?.removeEventListener('mouseleave', this.onActionLeave);
     this.copyImageBtn?.removeEventListener('blur', this.onActionLeave);
 
-    this.googleBtn?.removeEventListener('mouseenter', this.onGoogleHover);
-    this.googleBtn?.removeEventListener('focus', this.onGoogleHover);
-    this.googleBtn?.removeEventListener('mouseleave', this.onActionLeave);
-
-    this.claudeBtn?.removeEventListener('mouseenter', this.onClaudeHover);
-    this.claudeBtn?.removeEventListener('focus', this.onClaudeHover);
-    this.claudeBtn?.removeEventListener('mouseleave', this.onActionLeave);
-
-    this.chatgptBtn?.removeEventListener('mouseenter', this.onChatgptHover);
-    this.chatgptBtn?.removeEventListener('focus', this.onChatgptHover);
-    this.chatgptBtn?.removeEventListener('mouseleave', this.onActionLeave);
-
     this.readWithAiBtn?.removeEventListener('mouseenter', this.onReadWithAiHover);
     this.readWithAiBtn?.removeEventListener('focus', this.onReadWithAiHover);
     this.readWithAiBtn?.removeEventListener('mouseleave', this.onActionLeave);
-
-    this.wordTbChatgptBtn?.removeEventListener('mouseenter', this.onChatgptHover);
-    this.wordTbChatgptBtn?.removeEventListener('focus', this.onChatgptHover);
-    this.wordTbChatgptBtn?.removeEventListener('mouseleave', this.onActionLeave);
-
-    this.wordTbClaudeBtn?.removeEventListener('mouseenter', this.onClaudeHover);
-    this.wordTbClaudeBtn?.removeEventListener('focus', this.onClaudeHover);
-    this.wordTbClaudeBtn?.removeEventListener('mouseleave', this.onActionLeave);
-
-    this.wordTbGoogleBtn?.removeEventListener('mouseenter', this.onGoogleHover);
-    this.wordTbGoogleBtn?.removeEventListener('focus', this.onGoogleHover);
-    this.wordTbGoogleBtn?.removeEventListener('mouseleave', this.onActionLeave);
 
     this.explainErrorBtn?.removeEventListener(
       'mouseenter',

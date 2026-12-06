@@ -844,7 +844,17 @@ chrome.runtime.onMessage.addListener(
       (async () => {
         try {
           const parsed = new URL(message.url);
-          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          if (message.requireHttps) {
+            if (
+              parsed.protocol !== 'https:' ||
+              parsed.username.length > 0 ||
+              parsed.password.length > 0
+            ) {
+              throw new Error(
+                `Refusing non-HTTPS destination URL: ${parsed.protocol}`,
+              );
+            }
+          } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
             throw new Error(`Refusing non-HTTP(S) destination URL: ${parsed.protocol}`);
           }
           await chrome.tabs.create({ url: message.url });

@@ -218,11 +218,21 @@ export function planImageDestinationAction(
   hasOriginPermission: boolean,
   hasClipboardReadPermission = hasOriginPermission,
 ): ImageActionPlan {
-  if (!isAutoAttachSite(destination)) {
+  if (destination === 'google') {
     return {
       openTab: true,
       runAutoAttach: false,
       openExtensionUploadPage: true,
+      showEnableAutoAttachLink: false,
+      originPattern: null,
+    };
+  }
+
+  if (!isAutoAttachSite(destination)) {
+    return {
+      openTab: true,
+      runAutoAttach: false,
+      openExtensionUploadPage: false,
       showEnableAutoAttachLink: false,
       originPattern: null,
     };

@@ -8,8 +8,10 @@
  * - FR-AI-3: Link-mode prefill URL templates with clipboard fallback threshold.
  */
 
-export type AiDestinationId = 'claude' | 'chatgpt';
-export type ActionDestinationId = 'google' | AiDestinationId;
+export type BuiltInAiDestinationKey = 'claude' | 'chatgpt';
+export type AiDestinationId = BuiltInAiDestinationKey;
+export type BuiltInDestinationId = 'google' | BuiltInAiDestinationKey;
+export type ActionDestinationId = string;
 
 export interface AiDestinationConfig {
   id: AiDestinationId;
@@ -181,7 +183,10 @@ export function getDestinationLabel(destination: ActionDestinationId): string {
   if (destination === 'google') {
     return 'Google';
   }
-  return DESTINATION_URLS[destination].label;
+  if (destination === 'claude' || destination === 'chatgpt') {
+    return DESTINATION_URLS[destination].label;
+  }
+  return destination;
 }
 
 export interface PendingImageEntry {

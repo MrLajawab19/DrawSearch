@@ -306,6 +306,193 @@
         display: none !important;
       }
 
+      .section-header-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .trust-notice {
+        background: var(--accent-soft);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 9px 12px;
+        font-size: 12.5px;
+        color: var(--text);
+      }
+
+      .dest-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .dest-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background: var(--surface-muted);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
+      }
+
+      .dest-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1 1 240px;
+      }
+
+      .dest-title-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+
+      .dest-badge {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text-muted);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 1px 7px;
+      }
+
+      .dest-badge.builtin {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+
+      .dest-url {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        color: var(--text-muted);
+        word-break: break-all;
+      }
+
+      .dest-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .btn-small {
+        padding: 5px 10px;
+        font-size: 12px;
+      }
+
+      .btn-small:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .btn-danger {
+        color: #dc2626;
+        border-color: rgba(220, 38, 38, 0.35);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .btn-danger {
+          color: #f87171;
+          border-color: rgba(248, 113, 113, 0.35);
+        }
+      }
+
+      .add-dest-form {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        border-top: 1px solid var(--border);
+        padding-top: 14px;
+        margin-top: 4px;
+      }
+
+      .preset-chips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .preset-chip {
+        background: var(--surface-muted);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      .preset-chip:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      .form-grid {
+        display: grid;
+        grid-template-columns: 1fr 140px;
+        gap: 10px;
+      }
+
+      @media (max-width: 560px) {
+        .form-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .field label {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .text-input,
+      .select-input {
+        background: var(--surface-muted);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 13px;
+        font-family: inherit;
+      }
+
+      .field-hint {
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .form-error {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #dc2626;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        .form-error {
+          color: #f87171;
+        }
+      }
+
       .page-footer {
         display: flex;
         flex-wrap: wrap;
@@ -357,26 +544,57 @@
       </section>
 
       <section class="card">
+        <div class="section-header-row">
+          <h2>Destinations</h2>
+          <button id="restore-defaults-btn" class="btn-secondary btn-small" type="button">Restore defaults</button>
+        </div>
+        <div class="trust-notice" role="note">
+          When you click a destination's button, the selected text or image is sent to that site. Only add sites you trust.
+        </div>
+        <div id="destinations-list" class="dest-list" aria-label="Configured destinations"></div>
+        <div id="dest-list-status" class="save-status" role="status" aria-live="polite"></div>
+
+        <form id="add-destination-form" class="add-dest-form" novalidate>
+          <h3>Add destination</h3>
+          <div class="preset-chips" id="preset-chips">
+            <span class="field-hint">Presets:</span>
+          </div>
+          <p class="field-hint">
+            Presets fill the site address only (no prefill). Check that they open correctly after adding.
+          </p>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dest-name-input">Name (1–24 chars)</label>
+              <input id="dest-name-input" class="text-input" type="text" maxlength="24" placeholder="e.g. Gemini" required />
+            </div>
+            <div class="field">
+              <label for="dest-kind-select">Kind</label>
+              <select id="dest-kind-select" class="select-input">
+                <option value="ai">AI (Ask &hellip;)</option>
+                <option value="search">Search (Search &hellip;)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="dest-url-input">Address (HTTPS)</label>
+            <input id="dest-url-input" class="text-input" type="url" maxlength="500" placeholder="https://example.com/?q={text}" required />
+            <span class="field-hint">
+              Include <code>{text}</code> where short text should be inserted in the URL; otherwise DrawSearch copies text to the clipboard for <kbd>Ctrl+V</kbd>.
+            </span>
+          </div>
+          <div id="add-dest-error" class="form-error hidden" role="alert"></div>
+          <div>
+            <button id="add-dest-submit-btn" class="btn" type="submit">Add destination</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
         <h2>Default AI Destination</h2>
         <p>
-          Used when you press <kbd>Enter</kbd> in the optional question box or click <strong>Explain error</strong>. Synced across your Chrome profile via <code>chrome.storage.sync</code>.
+          Used when you press <kbd>Enter</kbd> in the optional question box or click <strong>Explain error</strong> / <strong>Read with AI</strong>. Only destinations of kind <strong>AI</strong> appear here. Synced via <code>chrome.storage.sync</code>.
         </p>
-        <div class="radio-group" role="radiogroup" aria-label="Default AI assistant">
-          <label class="radio-option">
-            <input type="radio" name="default-ai" value="claude" />
-            <div>
-              <div class="option-title">Claude</div>
-              <div class="option-desc">claude.ai/new</div>
-            </div>
-          </label>
-          <label class="radio-option">
-            <input type="radio" name="default-ai" value="chatgpt" />
-            <div>
-              <div class="option-title">ChatGPT</div>
-              <div class="option-desc">chatgpt.com</div>
-            </div>
-          </label>
-        </div>
+        <div id="default-ai-group" class="radio-group" role="radiogroup" aria-label="Default AI destination"></div>
         <div id="save-status" class="save-status" role="status" aria-live="polite"></div>
       </section>
 
@@ -385,7 +603,7 @@
         <p>
           By default, DrawSearch copies your cropped selection to your clipboard so you can press <kbd>Ctrl+V</kbd>. Auto-attach covers <strong>ChatGPT</strong> and <strong>Claude</strong> only: if you enable a site below, Chrome grants optional permission so DrawSearch can run a small script on that site <strong>only after you click Ask or Read with AI</strong>, <strong>only to place the image you selected into the chat box</strong>, and it <strong>reads nothing from those pages</strong>. (<strong>Search Google</strong> uploads your selected image to Google Lens when clicked—with no Google site permission needed.)
         </p>
-        <div class="attach-list">
+        <div id="attach-list" class="attach-list">
           <div id="attach-row-chatgpt" class="attach-row">
             <div class="attach-meta">
               <div class="option-title">
@@ -400,7 +618,7 @@
               <button id="attach-disable-chatgpt" class="btn-secondary" type="button" hidden>Disable</button>
             </div>
           </div>
-          <div class="attach-row">
+          <div id="attach-row-claude" class="attach-row">
             <div class="attach-meta">
               <div class="option-title">Claude (<code>claude.ai</code>)</div>
               <div id="attach-status-claude" class="attach-status">Checking...</div>
@@ -410,6 +628,9 @@
               <button id="attach-disable-claude" class="btn-secondary" type="button" hidden>Disable</button>
             </div>
           </div>
+          <p id="attach-none-note" class="field-hint hidden">
+            Built-in ChatGPT and Claude are not currently in your Destinations list. Click <strong>Restore defaults</strong> above to add them back.
+          </p>
         </div>
       </section>
 

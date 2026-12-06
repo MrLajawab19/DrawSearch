@@ -2,7 +2,7 @@
  * Shared message contracts and URL restriction checks for the Chrome extension.
  */
 
-import type { ActionDestinationId } from './destinations';
+import type { BuiltInDestinationId } from './destinations';
 import type { OcrWord } from './layout';
 
 export type ExtensionMessage =
@@ -24,11 +24,12 @@ export type ExtensionMessage =
       target: 'background';
       type: 'DRAWSEARCH_OPEN_TAB';
       url: string;
+      requireHttps?: boolean;
     }
   | {
       target: 'background';
       type: 'DRAWSEARCH_IMAGE_DESTINATION';
-      destination: ActionDestinationId;
+      destination: BuiltInDestinationId;
       question: string;
       dataUrl: string;
       clickAtMs?: number;

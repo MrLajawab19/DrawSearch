@@ -85,6 +85,20 @@ describe('panelState: getPanelVisibility', () => {
     });
     expect(codeState.showCopyMarkdownBtn).toBe(true);
     expect(codeState.showExplainErrorBtn).toBe(true);
+
+    const noAiState = getPanelVisibility({
+      mode: 'text',
+      selectionActive: true,
+      isCode: true,
+      isError: true,
+      isOcrRunning: false,
+      hasText: true,
+      hasQuestion: true,
+      hasAiDestination: false,
+    });
+    expect(noAiState.showExplainErrorBtn).toBe(false);
+    expect(noAiState.canAskAi).toBe(false);
+    expect(noAiState.canSearchGoogle).toBe(true);
   });
 
   it('describes clipboard+open in image mode, local copy image disclosure, and text send in text mode', () => {

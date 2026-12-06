@@ -88,7 +88,7 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 1.0.0 &middot; Last updated: 2026-12-06</p>
+    <p class="meta">Version 1.1.0 &middot; Last updated: 2026-12-06</p>
 
     <p>
       DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
@@ -115,16 +115,13 @@
         <strong>Local-only clipboard copy:</strong> Clicking <strong>Copy image</strong> (or pressing <code>Ctrl+C</code>) in Image mode, clicking <strong>Copy text</strong> / <strong>Copy Markdown</strong> in Text mode, or clicking <strong>Copy debug info</strong> on an optional auto-attach status toast writes strictly to your local clipboard &mdash; nothing is sent anywhere. Debug info is generated only on click and contains timing/action diagnostics plus a shallow structural snapshot of the composer container (up to 60 nodes, tag names, role, type, test IDs, and <code>aria-label</code> truncated to 40 characters &mdash; never text content, input values, URLs, or images).
       </li>
       <li>
-        <strong>Preference-only storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to
-        remember your preferred default AI assistant (Claude or ChatGPT) configured on the Settings page. It never
-        stores screenshots, cropped images, recognized text, URLs, cookies, analytics, or telemetry.
+        <strong>Preference &amp; destination list storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to save your configured destinations list (names, kinds, and <code>https://</code> destination addresses only) and your default AI destination choice set on the Settings page. It never stores screenshots, cropped images, recognized text, visited page URLs, cookies, analytics, or telemetry.
       </li>
     </ul>
 
     <h2>2. Data That Leaves Your Device Only When You Click</h2>
     <p>
-      No image or text leaves your device automatically. Data is shared only when you explicitly click a button
-      in Image mode or Text mode:
+      No image or text leaves your device automatically. Data is shared only to the specific destination whose button you explicitly click in Image mode or Text mode:
     </p>
     <ul>
       <li>
@@ -139,7 +136,10 @@
         <strong>Image mode &mdash; Ask ChatGPT / Ask Claude / Read with AI:</strong> Places the cropped selection PNG on your local clipboard and opens <code>https://claude.ai/new</code> or <code>https://chatgpt.com/</code> in a new tab (if you entered an optional question, or clicked <strong>Read with AI</strong>, that prompt is added via <code>?q=&hellip;</code>). Unless you have explicitly granted optional site permission for ChatGPT or Claude in Settings or Onboarding, DrawSearch does not touch those pages at all and you press <code>Ctrl+V</code> yourself. If you opt in for ChatGPT or Claude (auto-attach covers ChatGPT and Claude only), DrawSearch runs a small local script on that newly opened tab only after you click Ask or Read with AI, strictly to place the image you selected into the chat input &mdash; and reads nothing from those pages. Clicking <strong>Copy debug info</strong> on an auto-attach toast generates and writes timing, action log, and structural container diagnostics (no text content, input values, URLs, or images) only to your local clipboard.
       </li>
       <li>
-        <strong>Text mode &mdash; Search Google:</strong> Sends extracted text only when you click in Text mode,
+        <strong>Custom destinations (Image mode &amp; Text mode):</strong> You can add custom <code>https://</code> destinations (for example Gemini, DeepSeek, or Perplexity) in Settings. Data is sent <strong>only</strong> to the destination whose button you click. In Image mode, DrawSearch copies your selection PNG to the clipboard and opens the destination's configured <code>https://</code> URL (filling an optional <code>{text}</code> placeholder with your question if present) so you can paste with <code>Ctrl+V</code>. In Text mode, if the template contains <code>{text}</code> and the URL-encoded text is under 1,800 characters, DrawSearch opens that URL; otherwise it copies the text to your clipboard and opens the plain URL.
+      </li>
+      <li>
+        <strong>Text mode &mdash; Search Google (built-in):</strong> Sends extracted text only when you click in Text mode,
         opening a new tab to <code>https://www.google.com/search?q=&hellip;</code>.
       </li>
       <li>
@@ -155,7 +155,7 @@
       <li><strong>activeTab &amp; scripting:</strong> Used only after you click the extension icon or press the capture shortcut, to capture the visible tab and display the selection overlay on that tab.</li>
       <li><strong>offscreen:</strong> Runs the bundled local Tesseract OCR worker in an offscreen document only when you request text extraction.</li>
       <li><strong>clipboardWrite:</strong> Writes cropped selection PNGs (when clicking <strong>Copy image</strong> or Ask/Search in Image mode), recognized text, Markdown code blocks, prompts, or optional auto-attach debug info (timing, action log, and structural container tag/role/type/test-ID/short-label diagnostics with zero text content, input values, URLs, or images, generated and written only when clicking <strong>Copy debug info</strong>) strictly to your local clipboard when you click an action button or press the copy shortcut.</li>
-      <li><strong>storage:</strong> Stores only your default AI destination preference (Claude or ChatGPT) via <code>chrome.storage.sync</code> for the Settings page (toolbar icon &rarr; Options).</li>
+      <li><strong>storage:</strong> Stores only your configured destinations list (names, kinds, and <code>https://</code> destination addresses) and your default AI destination choice via <code>chrome.storage.sync</code> for the Settings page (toolbar icon &rarr; Options).</li>
       <li><strong>Optional host permissions (<code>https://claude.ai/*</code>, <code>https://chatgpt.com/*</code>) &amp; optional <code>clipboardRead</code>:</strong> Never requested automatically on install and never required to use DrawSearch. Granted only if you click Enable for ChatGPT or Claude in Onboarding or Settings. Host permission is used solely after an explicit Ask or Read with AI click to place your cropped image into the chat input box on that site without reading page data; optional <code>clipboardRead</code> is used only to execute <code>document.execCommand('paste')</code> for the image DrawSearch itself just placed on your clipboard, and DrawSearch never reads or stores clipboard content.</li>
     </ul>
 
