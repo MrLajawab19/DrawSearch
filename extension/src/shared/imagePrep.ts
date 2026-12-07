@@ -3,6 +3,8 @@
  * Works cleanly in both browser extension contexts and Node evaluation scripts.
  */
 
+import { classifyCode } from './codeClean';
+
 export interface RgbaImage {
   data: Uint8ClampedArray;
   width: number;
@@ -619,39 +621,71 @@ export interface OcrScoreResult {
   meanConfidence: number;
 }
 
-/**
- * Flags obvious OCR noise tokens:
- * - tokens with no letters or digits
- * - single characters mixed with non-sentence symbols (e.g. "|a", "~1", "{x}")
- * - symbol-dominated multi-character tokens where symbols exceed alphanumerics
- */
-export function isGarbageOcrToken(rawText: string): boolean {
+const CODE_WHITELIST_OPERATOR_CHAR_RE = /^[=!<>+\-*/%:;,.()[\]{}&|^~@#"'`$]$/;
+
+function hasUnprintableChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 31 || (code >= 127 && code <= 159) || code === 0xfffd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface FilteredRemovedToken {
+  text: string;
+  confidence: number;
+  rule: string;
+}
+
+export interface FilterReliableOcrOptions {
+  unfilteredText?: string;
+}
+
+export interface FilterOcrWordsResult<T extends OcrScoredWord> {
+  kept: T[];
+  removed: FilteredRemovedToken[];
+  isCodeMode: boolean;
+  codeLanguage: string;
+}
+
+function classifyGarbageTokenRule(rawText: string): string | null {
   const compact = rawText.trim().replace(/\s+/g, '');
   if (!compact) {
-    return true;
+    return 'garbage-empty';
   }
 
   const chars = Array.from(compact);
   const alnumChars = compact.match(/[\p{L}\p{N}]/gu) ?? [];
   const alnumCount = alnumChars.length;
   if (alnumCount === 0) {
-    return true;
+    return 'garbage-no-alnum';
   }
 
   const symbolCount = chars.length - alnumCount;
   if (alnumCount === 1 && symbolCount >= 1) {
-    // Allow single letter/digit with a single trailing period or comma ("I.", "a,")
     if (/^[\p{L}\p{N}][.,]$/u.test(compact)) {
-      return false;
+      return null;
     }
-    return true;
+    return 'garbage-single-alnum-with-symbol';
   }
 
   if (symbolCount > alnumCount) {
-    return true;
+    return 'garbage-symbol-dominated';
   }
 
-  return false;
+  return null;
+}
+
+/**
+ * Flags obvious OCR noise tokens in prose/non-code mode:
+ * - tokens with no letters or digits
+ * - single characters mixed with non-sentence symbols (e.g. "|a", "~1", "{x}")
+ * - symbol-dominated multi-character tokens where symbols exceed alphanumerics
+ */
+export function isGarbageOcrToken(rawText: string): boolean {
+  return classifyGarbageTokenRule(rawText) !== null;
 }
 
 /**
@@ -714,17 +748,108 @@ export function isLowConfidenceOcrResult(
 }
 
 /**
- * Filters recognized OCR tokens for word selection, highlights, and extracted text:
- * - Always drops tokens matched by `isGarbageOcrToken` (no letters/digits, single char mixed with symbols, symbol-dominated).
- * - Also drops stray single-character tokens (e.g. "2", "A" on stylized thumbnails) when low-confidence (< 60)
- *   or when fewer than 2 multi-character words exist in the result.
+ * Filters recognized OCR tokens for word selection, highlights, and extracted text,
+ * returning both surviving words and structured removal diagnostics.
+ * - If `classifyCode` identifies confident code with a known language on the unfiltered text:
+ *   keeps whitelisted code operators/punctuation at >= 30 confidence, single-character tokens at >= 40
+ *   confidence regardless of neighbours, and drops only < 30 confidence or unprintable tokens.
+ * - For non-code text: keeps the strict noise & stylized-thumbnail filter unchanged.
  */
-export function filterReliableOcrWords<T extends OcrScoredWord>(words: T[]): T[] {
+export function filterReliableOcrWordsWithReport<T extends OcrScoredWord>(
+  words: T[],
+  options: FilterReliableOcrOptions = {},
+): FilterOcrWordsResult<T> {
   if (words.length === 0) {
-    return [];
+    return {
+      kept: [],
+      removed: [],
+      isCodeMode: false,
+      codeLanguage: 'unknown',
+    };
   }
 
-  const nonGarbage = words.filter((w) => !isGarbageOcrToken(w.text));
+  const unfilteredText =
+    options.unfilteredText ?? words.map((w) => w.text).join(' ');
+  const codeCheck = classifyCode(unfilteredText);
+
+  if (codeCheck.isCode && codeCheck.language !== 'unknown') {
+    const kept: T[] = [];
+    const removed: FilteredRemovedToken[] = [];
+
+    for (const w of words) {
+      const compact = w.text.trim().replace(/\s+/g, '');
+      if (!compact || hasUnprintableChar(compact)) {
+        removed.push({
+          text: w.text,
+          confidence: w.confidence,
+          rule: 'code-unprintable',
+        });
+        continue;
+      }
+
+      if (w.confidence < 30) {
+        removed.push({
+          text: w.text,
+          confidence: w.confidence,
+          rule: 'code-low-confidence-lt30',
+        });
+        continue;
+      }
+
+      const chars = Array.from(compact);
+      const alnum = compact.match(/[\p{L}\p{N}]/gu) ?? [];
+
+      if (alnum.length === 0) {
+        const allWhitelistedOps = chars.every((ch) =>
+          CODE_WHITELIST_OPERATOR_CHAR_RE.test(ch),
+        );
+        if (!allWhitelistedOps) {
+          removed.push({
+            text: w.text,
+            confidence: w.confidence,
+            rule: 'code-non-whitelist-symbol',
+          });
+          continue;
+        }
+        kept.push(w);
+        continue;
+      }
+
+      if (chars.length === 1 && alnum.length === 1 && w.confidence < 40) {
+        removed.push({
+          text: w.text,
+          confidence: w.confidence,
+          rule: 'code-single-char-lt40',
+        });
+        continue;
+      }
+
+      kept.push(w);
+    }
+
+    return {
+      kept,
+      removed,
+      isCodeMode: true,
+      codeLanguage: codeCheck.language,
+    };
+  }
+
+  const nonGarbage: T[] = [];
+  const removed: FilteredRemovedToken[] = [];
+  for (const w of words) {
+    const garbageRule = classifyGarbageTokenRule(w.text);
+    if (garbageRule !== null) {
+      removed.push({
+        text: w.text,
+        confidence: w.confidence,
+        rule: garbageRule,
+      });
+    } else {
+      nonGarbage.push(w);
+    }
+  }
+
   let multiCharCount = 0;
   for (const w of nonGarbage) {
     const alnum = w.text.trim().match(/[\p{L}\p{N}]/gu) ?? [];
@@ -733,12 +858,32 @@ export function filterReliableOcrWords<T extends OcrScoredWord>(words: T[]): T[]
     }
   }
 
-  return nonGarbage.filter((w) => {
+  const kept: T[] = [];
+  for (const w of nonGarbage) {
     const compact = w.text.trim().replace(/\s+/g, '');
     const alnum = compact.match(/[\p{L}\p{N}]/gu) ?? [];
-    if (alnum.length <= 1) {
-      return w.confidence >= 60 && multiCharCount >= 2;
+    if (alnum.length <= 1 && (w.confidence < 60 || multiCharCount < 2)) {
+      removed.push({
+        text: w.text,
+        confidence: w.confidence,
+        rule: 'single-char-low-conf-or-isolated',
+      });
+      continue;
     }
-    return true;
-  });
+    kept.push(w);
+  }
+
+  return {
+    kept,
+    removed,
+    isCodeMode: false,
+    codeLanguage: codeCheck.language,
+  };
+}
+
+export function filterReliableOcrWords<T extends OcrScoredWord>(
+  words: T[],
+  options: FilterReliableOcrOptions = {},
+): T[] {
+  return filterReliableOcrWordsWithReport(words, options).kept;
 }

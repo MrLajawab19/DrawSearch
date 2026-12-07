@@ -135,7 +135,7 @@ import {
 import {
   buildOcrCandidates,
   computeMeanWordConfidence,
-  filterReliableOcrWords,
+  filterReliableOcrWordsWithReport,
   isLowConfidenceOcrResult,
   scoreOcrResult,
   shouldAcceptExtraCandidate,
@@ -2261,7 +2261,37 @@ class DrawSearchOverlay {
       );
 
       const ocrScale = bestCandidate.scale;
-      const reliableWords = filterReliableOcrWords(bestResponse.words);
+      const { scaleX, scaleY } = this.getImageScaleRatios();
+      const cssAllWords: OcrWord[] = bestResponse.words.map((w) => ({
+        text: w.text,
+        confidence: w.confidence,
+        bbox: {
+          x0: (physicalBoundingBox.x + w.bbox.x0 / ocrScale) / scaleX,
+          y0: (physicalBoundingBox.y + w.bbox.y0 / ocrScale) / scaleY,
+          x1: (physicalBoundingBox.x + w.bbox.x1 / ocrScale) / scaleX,
+          y1: (physicalBoundingBox.y + w.bbox.y1 / ocrScale) / scaleY,
+        },
+      }));
+      const indexedAllWords = orderWordsInReadingOrder(cssAllWords);
+      const unfilteredText =
+        indexedAllWords.length > 0
+          ? selectedText(
+              indexedAllWords,
+              selectAll(indexedAllWords.length),
+              estimateCharWidth(cssAllWords),
+            )
+          : '';
+      const filterResult = filterReliableOcrWordsWithReport(bestResponse.words, {
+        unfilteredText,
+      });
+      console.debug('[DrawSearch][ocr] filtered', {
+        mode: filterResult.isCodeMode
+          ? `code:${filterResult.codeLanguage}`
+          : 'strict',
+        removedCount: filterResult.removed.length,
+        removed: filterResult.removed.slice(0, 40),
+      });
+      const reliableWords = filterResult.kept;
       const mappedWords: OcrWord[] = reliableWords.map((w) => ({
         text: w.text,
         confidence: w.confidence,

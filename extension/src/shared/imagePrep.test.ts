@@ -5,6 +5,7 @@ import {
   computeMeanWordConfidence,
   estimateTextHeight,
   filterReliableOcrWords,
+  filterReliableOcrWordsWithReport,
   getFallbackOcrOptions,
   invertImage,
   isDarkBackground,
@@ -332,6 +333,83 @@ describe('imagePrep: extra-pass trigger, candidate acceptance gate & OCR scoring
       'A',
       'quick',
       'fox',
+    ]);
+
+    const proseWithStrayTilde = [
+      { text: 'Hello', confidence: 90 },
+      { text: '~', confidence: 85 },
+      { text: 'world', confidence: 92 },
+      { text: 'today', confidence: 91 },
+    ];
+    const proseResult = filterReliableOcrWordsWithReport(proseWithStrayTilde);
+    expect(proseResult.isCodeMode).toBe(false);
+    expect(proseResult.kept.map((w) => w.text)).toEqual([
+      'Hello',
+      'world',
+      'today',
+    ]);
+    expect(proseResult.removed).toEqual([
+      { text: '~', confidence: 85, rule: 'garbage-no-alnum' },
+    ]);
+  });
+
+  it('preserves operators, punctuation, and single-char tokens when unfiltered text is confident code', () => {
+    const pythonTokens = [
+      'for',
+      'num',
+      'in',
+      'range(2,',
+      '10):',
+      'if',
+      'num',
+      '%',
+      '2',
+      '==',
+      '0:',
+      'print(f"Found',
+      'an',
+      'even',
+      'number',
+      '{num}")',
+      'continue',
+    ];
+    const pythonWords = pythonTokens.map((text, idx) => ({
+      text,
+      confidence: text === '%' || text === '==' ? 42 : 84 + (idx % 5),
+    }));
+
+    const res = filterReliableOcrWordsWithReport(pythonWords);
+    expect(res.isCodeMode).toBe(true);
+    expect(res.codeLanguage).toBe('python');
+    expect(res.kept.map((w) => w.text)).toEqual(pythonTokens);
+    expect(res.removed).toEqual([]);
+
+    // In code mode, drops <30 confidence, unprintable chars, and single-char alnum <40; keeps ops >=30 & single-char >=40
+    const edgeCode = [
+      { text: 'def', confidence: 90 },
+      { text: 'f():', confidence: 88 },
+      { text: 'x', confidence: 40 },
+      { text: 'y', confidence: 39 },
+      { text: '==', confidence: 30 },
+      { text: '!=', confidence: 29 },
+      { text: 'return', confidence: 91 },
+      { text: 'x\u0000', confidence: 95 },
+    ];
+    const edgeRes = filterReliableOcrWordsWithReport(edgeCode, {
+      unfilteredText: 'def f():\n  x == 1\n  return x',
+    });
+    expect(edgeRes.isCodeMode).toBe(true);
+    expect(edgeRes.kept.map((w) => w.text)).toEqual([
+      'def',
+      'f():',
+      'x',
+      '==',
+      'return',
+    ]);
+    expect(edgeRes.removed).toEqual([
+      { text: 'y', confidence: 39, rule: 'code-single-char-lt40' },
+      { text: '!=', confidence: 29, rule: 'code-low-confidence-lt30' },
+      { text: 'x\u0000', confidence: 95, rule: 'code-unprintable' },
     ]);
   });
 });
