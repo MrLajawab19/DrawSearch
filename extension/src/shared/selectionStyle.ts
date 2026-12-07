@@ -84,7 +84,9 @@ export const ENABLE_EXTRA_OCR_PASSES = false;
 /** Delay before re-running OCR after releasing a handle/move in Text mode (ms). */
 export const OCR_READJUST_DEBOUNCE_MS = 400;
 
-/** Selection classifier hint labels shown in Image mode. */
+/** Selection classifier hint gate and labels shown in Image mode. */
+// Disabled for 1.0.0 because it misclassifies photos; revisit with labeled samples.
+export const CLASSIFIER_HINT_ENABLED = false;
 export const CLASSIFIER_HINT_TEXT = 'Looks like text';
 export const CLASSIFIER_HINT_IMAGE = 'Looks like an image';
 export const CLASSIFIER_HINT_MIXED = 'Looks like image + text';

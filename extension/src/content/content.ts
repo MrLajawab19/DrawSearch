@@ -50,6 +50,7 @@ import {
   buildDisclosureText,
   getEscapeAction,
   getPanelVisibility,
+  shouldShowClassifierHint,
   type PanelMode,
 } from '../shared/panelState';
 import {
@@ -1895,6 +1896,11 @@ class DrawSearchOverlay {
   }
 
   private applyClassifierUi(crop: RgbaImage): void {
+    if (!shouldShowClassifierHint(this.panelMode)) {
+      this.clearClassifierHint();
+      return;
+    }
+
     const result = classifySelection(crop);
 
     if (this.classifierHintEl) {
@@ -2015,7 +2021,9 @@ class DrawSearchOverlay {
 
     const rawCrop = this.extractRawCropRgba();
     if (rawCrop) {
-      this.applyClassifierUi(rawCrop);
+      if (shouldShowClassifierHint(this.panelMode)) {
+        this.applyClassifierUi(rawCrop);
+      }
       this.scheduleQrDetection(rawCrop);
     }
     this.updateSmallSelectionHint();
@@ -2788,7 +2796,9 @@ class DrawSearchOverlay {
       if (isFinalRelease) {
         const rawCrop = this.extractRawCropRgba();
         if (rawCrop) {
-          this.applyClassifierUi(rawCrop);
+          if (shouldShowClassifierHint(this.panelMode)) {
+            this.applyClassifierUi(rawCrop);
+          }
           this.scheduleQrDetection(rawCrop);
         }
       }

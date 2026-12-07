@@ -3,7 +3,16 @@
  * Escape key transitions, button visibility, and disclosure messaging.
  */
 
+import { CLASSIFIER_HINT_ENABLED } from './selectionStyle';
+
 export type PanelMode = 'idle' | 'image' | 'text';
+
+export function shouldShowClassifierHint(
+  mode: PanelMode,
+  classifierHintEnabled = CLASSIFIER_HINT_ENABLED,
+): boolean {
+  return classifierHintEnabled && mode === 'image';
+}
 
 export type EscapeAction = 'to-image' | 'clear-selection' | 'close';
 

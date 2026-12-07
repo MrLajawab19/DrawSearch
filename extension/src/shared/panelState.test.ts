@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest';
+import { CLASSIFIER_HINT_ENABLED } from './selectionStyle';
 import {
   buildDisclosureText,
   getEscapeAction,
   getPanelVisibility,
+  shouldShowClassifierHint,
 } from './panelState';
+
+describe('panelState: shouldShowClassifierHint', () => {
+  it('defaults to disabled for 1.0.0 and only allows image mode when enabled', () => {
+    expect(CLASSIFIER_HINT_ENABLED).toBe(false);
+    expect(shouldShowClassifierHint('image')).toBe(false);
+    expect(shouldShowClassifierHint('text')).toBe(false);
+    expect(shouldShowClassifierHint('image', false)).toBe(false);
+    expect(shouldShowClassifierHint('image', true)).toBe(true);
+    expect(shouldShowClassifierHint('text', true)).toBe(false);
+  });
+});
 
 describe('panelState: getEscapeAction', () => {
   it('maps Esc to return to image mode, clear selection, or close overlay', () => {
