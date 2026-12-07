@@ -133,6 +133,7 @@ import {
 } from '../shared/wordSelection';
 import {
   buildOcrCandidates,
+  computeMeanWordConfidence,
   filterReliableOcrWords,
   isLowConfidenceOcrResult,
   scoreOcrResult,
@@ -2285,10 +2286,22 @@ class DrawSearchOverlay {
         this.ocrTimingText.textContent = `${totalElapsedMs}ms (${bestCandidate.id})`;
       }
 
+      const survivingMeanConf = computeMeanWordConfidence(reliableWords);
+      const rawWordCount = bestResponse.words.length;
+      const garbageRatio =
+        rawWordCount > 0
+          ? Number((bestScore.garbageCount / rawWordCount).toFixed(3))
+          : 0;
       const isLowQuality =
-        isLowConfidenceOcrResult(bestScore) ||
+        isLowConfidenceOcrResult({
+          goodWordCount: reliableWords.length,
+          meanConfidence: survivingMeanConf,
+        }) ||
         this.ocrIndexedWords.length === 0 ||
         rawText.length === 0;
+      console.debug(
+        `[DrawSearch][ocr] reliability lowQuality=${isLowQuality} goodWords=${reliableWords.length} scoreGood=${bestScore.goodWordCount} meanConf=${survivingMeanConf} rawMeanConf=${bestScore.meanConfidence} garbage=${bestScore.garbageCount}/${rawWordCount} garbageRatio=${garbageRatio}`,
+      );
       this.isLowQualityOcr = isLowQuality;
 
       if (this.lowConfHintEl) {

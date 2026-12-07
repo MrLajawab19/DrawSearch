@@ -691,10 +691,26 @@ export function scoreOcrResult(words: OcrScoredWord[]): OcrScoreResult {
   };
 }
 
+/**
+ * Low-confidence OCR rule:
+ * Returns true ONLY if:
+ * - no good words survive filtering (goodWordCount <= 0), OR
+ * - mean confidence of the surviving good words is below 60, OR
+ * - fewer than 4 surviving good words AND their mean confidence is below 80.
+ */
 export function isLowConfidenceOcrResult(
   result: Pick<OcrScoreResult, 'goodWordCount' | 'meanConfidence'>,
 ): boolean {
-  return result.goodWordCount < 4 || result.meanConfidence < 60;
+  if (result.goodWordCount <= 0) {
+    return true;
+  }
+  if (result.meanConfidence < 60) {
+    return true;
+  }
+  if (result.goodWordCount < 4 && result.meanConfidence < 80) {
+    return true;
+  }
+  return false;
 }
 
 /**

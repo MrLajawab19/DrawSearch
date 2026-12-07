@@ -248,8 +248,66 @@ describe('imagePrep: extra-pass trigger, candidate acceptance gate & OCR scoring
     expect(fullRead.goodWordCount).toBe(6);
     expect(partialHighConf.garbageCount).toBe(2);
     expect(fullRead.score).toBeGreaterThan(partialHighConf.score);
-    expect(isLowConfidenceOcrResult(partialHighConf)).toBe(true);
     expect(isLowConfidenceOcrResult(fullRead)).toBe(false);
+  });
+
+  it('classifies OCR reliability using surviving word count and confidence thresholds', () => {
+    const assess = (words: Array<{ text: string; confidence: number }>) => {
+      const surviving = filterReliableOcrWords(words);
+      return isLowConfidenceOcrResult({
+        goodWordCount: surviving.length,
+        meanConfidence: computeMeanWordConfidence(surviving),
+      });
+    };
+
+    // 3 clean words at 90% -> reliable
+    expect(
+      assess([
+        { text: 'Learn', confidence: 90 },
+        { text: 'System', confidence: 90 },
+        { text: 'Design', confidence: 90 },
+      ]),
+    ).toBe(false);
+
+    // 1 word at 95% -> reliable
+    expect(assess([{ text: 'QuickSort', confidence: 95 }])).toBe(false);
+
+    // 3 words at 70% -> low confidence (< 4 words and mean < 80)
+    expect(
+      assess([
+        { text: 'Learn', confidence: 70 },
+        { text: 'System', confidence: 70 },
+        { text: 'Design', confidence: 70 },
+      ]),
+    ).toBe(true);
+
+    // 5 words at 55% -> low confidence (mean < 60)
+    expect(
+      assess([
+        { text: 'one', confidence: 55 },
+        { text: 'two', confidence: 55 },
+        { text: 'three', confidence: 55 },
+        { text: 'four', confidence: 55 },
+        { text: 'five', confidence: 55 },
+      ]),
+    ).toBe(true);
+
+    // 2 junk-like words at 40% (both garbage-filtered tokens and surviving low-conf pairs) -> low
+    expect(
+      assess([
+        { text: '~|', confidence: 40 },
+        { text: '|/', confidence: 40 },
+      ]),
+    ).toBe(true);
+    expect(
+      assess([
+        { text: 'xz', confidence: 40 },
+        { text: 'qv', confidence: 40 },
+      ]),
+    ).toBe(true);
+
+    // Zero words -> low confidence
+    expect(assess([])).toBe(true);
   });
 
   it('filters garbage tokens and stylized-thumbnail noise so only real words survive', () => {
