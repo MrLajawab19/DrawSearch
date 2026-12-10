@@ -8,7 +8,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src",
-    "build": "vite build && vite build --config vite.content.config.ts",
+    "build": "vite build && vite build --config vite.content.config.ts && npm run check:ocr-assets",
     "check:ocr-assets": "node scripts/check-ocr-assets.mjs",
     "eval:ocr": "node scripts/eval-ocr.mjs",
     "package": "npm run build && npm run check:ocr-assets && node scripts/package-zip.mjs"
