@@ -117,6 +117,7 @@ import {
 } from '../shared/selectionStyle';
 import {
   computeFloatingToolbarPosition,
+  computeSelectedLineHighlightRects,
   extendSelection,
   findWordIndexAtPoint,
   getWordHandlePositions,
@@ -1032,11 +1033,11 @@ class DrawSearchOverlay {
       ctx.stroke();
     }
 
-    // 2. Batch selected words (soft light-blue fill)
-    if (sel && selEnd >= selStart) {
+    // 2. Batch selected line runs (continuous soft light-blue bar per visual line)
+    const selectedRects = computeSelectedLineHighlightRects(words, sel);
+    if (selectedRects.length > 0) {
       ctx.beginPath();
-      for (let i = selStart; i <= selEnd && i < words.length; i++) {
-        const b = words[i].bbox;
+      for (const b of selectedRects) {
         const w = Math.max(1, b.x1 - b.x0);
         const h = Math.max(1, b.y1 - b.y0);
         ctx.roundRect(b.x0, b.y0, w, h, r);
@@ -2961,11 +2962,14 @@ class DrawSearchOverlay {
         pt.y >= box.y &&
         pt.y <= box.y + box.height;
       const wordHit = findWordIndexAtPoint(pt, this.ocrIndexedWords, 4);
+      const anchorIdx =
+        wordHit ??
+        (insideRect ? nearestWordIndex(pt, this.ocrIndexedWords) : null);
 
-      if (insideRect || wordHit !== null) {
+      if (insideRect || anchorIdx !== null) {
         this.interactionMode = 'word-drag';
         this.wordDragStartPoint = pt;
-        this.wordDragAnchorIndex = wordHit;
+        this.wordDragAnchorIndex = anchorIdx;
         this.wordDragHasMoved = false;
         this.overlayRoot.style.cursor = 'text';
         try {

@@ -9,6 +9,7 @@ import {
   groupWordsIntoLines,
   reconstructVisualLayout,
   type OcrWord,
+  type WordBbox,
 } from './layout';
 import { WORD_LOW_CONFIDENCE_THRESHOLD } from './selectionStyle';
 
@@ -250,6 +251,52 @@ export function moveHandle(
     selection: { start: target, end: start },
     activeHandle: 'start',
   };
+}
+
+/**
+ * Merges contiguous selected words sharing the same `lineIndex` into one
+ * continuous highlight box per visual line run, filling inter-word gaps.
+ */
+export function computeSelectedLineHighlightRects(
+  words: IndexedWord[],
+  selection: WordSelectionRange | null,
+): WordBbox[] {
+  if (!selection || words.length === 0) {
+    return [];
+  }
+
+  const start = clampIndex(selection.start, words.length);
+  const end = clampIndex(selection.end, words.length);
+  if (end < start) {
+    return [];
+  }
+
+  const rects: WordBbox[] = [];
+  let currentLine = -1;
+  let currentBox: WordBbox | null = null;
+
+  for (let i = start; i <= end; i++) {
+    const word = words[i];
+    const b = word.bbox;
+    if (!currentBox || word.lineIndex !== currentLine) {
+      if (currentBox) {
+        rects.push(currentBox);
+      }
+      currentLine = word.lineIndex;
+      currentBox = { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 };
+    } else {
+      if (b.x0 < currentBox.x0) currentBox.x0 = b.x0;
+      if (b.y0 < currentBox.y0) currentBox.y0 = b.y0;
+      if (b.x1 > currentBox.x1) currentBox.x1 = b.x1;
+      if (b.y1 > currentBox.y1) currentBox.y1 = b.y1;
+    }
+  }
+
+  if (currentBox) {
+    rects.push(currentBox);
+  }
+
+  return rects;
 }
 
 /**

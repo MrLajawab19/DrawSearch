@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OcrWord } from './layout';
 import {
   computeFloatingToolbarPosition,
+  computeSelectedLineHighlightRects,
   extendSelection,
   findWordIndexAtPoint,
   getWordHandlePositions,
@@ -160,5 +161,69 @@ describe('wordSelection: nearestWordIndex, handle move & flipping', () => {
     expect(nearest).not.toBeNull();
     expect(moved.selection.end).toBeGreaterThan(50);
     expect(elapsedMs).toBeLessThan(200);
+  });
+});
+
+describe('wordSelection: computeSelectedLineHighlightRects & gap anchor', () => {
+  it('returns [] for null selection, empty words, or reversed range', () => {
+    const ordered = orderWordsInReadingOrder(makeParagraphWords());
+    expect(computeSelectedLineHighlightRects(ordered, null)).toEqual([]);
+    expect(computeSelectedLineHighlightRects([], { start: 0, end: 0 })).toEqual([]);
+    expect(
+      computeSelectedLineHighlightRects(ordered, { start: 3, end: 1 }),
+    ).toEqual([]);
+  });
+
+  it('returns 1 bar for a single selected word', () => {
+    const ordered = orderWordsInReadingOrder(makeParagraphWords());
+    expect(
+      computeSelectedLineHighlightRects(ordered, selectWord(1, ordered.length)),
+    ).toEqual([{ x0: 120, y0: 20, x1: 180, y1: 40 }]);
+  });
+
+  it('merges multiple words on one line with gaps and mixed heights into 1 continuous bar', () => {
+    const lineWords = orderWordsInReadingOrder([
+      { text: 'x', confidence: 90, bbox: { x0: 10, y0: 25, x1: 22, y1: 37 } },
+      { text: 'Tall', confidence: 92, bbox: { x0: 36, y0: 18, x1: 78, y1: 38 } },
+      { text: 'gap', confidence: 88, bbox: { x0: 96, y0: 24, x1: 130, y1: 43 } },
+    ]);
+
+    expect(
+      computeSelectedLineHighlightRects(lineWords, selectAll(lineWords.length)),
+    ).toEqual([{ x0: 10, y0: 18, x1: 130, y1: 43 }]);
+  });
+
+  it('produces 1 bar per line slice for partial + full + partial multi-line selection', () => {
+    const multiLine = orderWordsInReadingOrder([
+      // Line 0: w0, w1, w2
+      { text: 'one', confidence: 90, bbox: { x0: 10, y0: 10, x1: 40, y1: 26 } },
+      { text: 'two', confidence: 90, bbox: { x0: 52, y0: 12, x1: 82, y1: 26 } },
+      { text: 'three', confidence: 90, bbox: { x0: 95, y0: 10, x1: 140, y1: 27 } },
+      // Line 1: w3, w4
+      { text: 'four', confidence: 90, bbox: { x0: 10, y0: 40, x1: 50, y1: 56 } },
+      { text: 'five', confidence: 90, bbox: { x0: 64, y0: 41, x1: 100, y1: 57 } },
+      // Line 2: w5, w6, w7
+      { text: 'six', confidence: 90, bbox: { x0: 10, y0: 70, x1: 36, y1: 86 } },
+      { text: 'seven', confidence: 90, bbox: { x0: 48, y0: 69, x1: 95, y1: 88 } },
+      { text: 'eight', confidence: 90, bbox: { x0: 108, y0: 70, x1: 150, y1: 86 } },
+    ]);
+
+    // Select indices 1..6: partial line 0 (two..three), full line 1 (four..five), partial line 2 (six..seven)
+    expect(
+      computeSelectedLineHighlightRects(multiLine, { start: 1, end: 6 }),
+    ).toEqual([
+      { x0: 52, y0: 10, x1: 140, y1: 27 },
+      { x0: 10, y0: 40, x1: 100, y1: 57 },
+      { x0: 10, y0: 69, x1: 95, y1: 88 },
+    ]);
+  });
+
+  it('picks a word on the same line when nearestWordIndex is called on a gap midpoint', () => {
+    const ordered = orderWordsInReadingOrder(makeParagraphWords());
+    // Line 0: "Hello" [20..90] and "world" [120..180] at y=[20..40]; gap midpoint is (105, 30)
+    const idx = nearestWordIndex({ x: 105, y: 30 }, ordered);
+    expect(idx).not.toBeNull();
+    expect(ordered[idx!].lineIndex).toBe(0);
+    expect([0, 1]).toContain(idx);
   });
 });
