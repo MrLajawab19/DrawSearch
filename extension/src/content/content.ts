@@ -136,6 +136,7 @@ import {
 import {
   buildOcrCandidates,
   computeMeanWordConfidence,
+  estimateMonospaceCharWidth,
   filterReliableOcrWordsWithReport,
   isLowConfidenceOcrResult,
   scoreOcrResult,
@@ -975,7 +976,7 @@ class DrawSearchOverlay {
       },
     }));
     this.ocrIndexedWords = orderWordsInReadingOrder(cssWords);
-    this.ocrCssSpaceWidth = estimateCharWidth(cssWords);
+    this.ocrCssSpaceWidth = estimateMonospaceCharWidth(cssWords);
   }
 
   private requestWordSelectionRender(): void {

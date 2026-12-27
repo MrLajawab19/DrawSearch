@@ -181,12 +181,13 @@ export function reconstructVisualLayout(
           lineText += ' '.repeat(indentSpaces);
         }
       } else {
-        // Gap between words on the same line
-        if (gap > 0) {
-          const numSpaces = Math.max(1, Math.round(gap / spaceWidth));
+        // Gap between words on the same line: tolerate up to ~2.1x spaceWidth as a
+        // normal single space (Tesseract boxes omit punctuation/cell bearings).
+        if (gap >= spaceWidth * 2.15) {
+          const numSpaces = Math.max(2, Math.round(gap / spaceWidth));
           lineText += ' '.repeat(numSpaces);
         } else {
-          // Touching or slight overlap
+          // Normal single word gap, touching, or slight overlap
           lineText += ' ';
         }
       }

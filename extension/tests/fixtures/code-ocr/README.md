@@ -13,3 +13,4 @@ npm run eval:code-ocr
 | Phase | Avg Char Acc | Exact-Line Acc | Indent Acc | Exact Blocks | Lang ID Acc | Prose FP | Avg ms | Peak RSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Baseline (`fb3d373`)** | `88.42%` | `41.94%` | `86.93%` | `0 / 21` | `57.89%` | `0` | `290 ms` | `198 MB` |
+| **Phase 2 (bicubic + pitch/spacing)** | `89.86%` | `51.32%` | `91.69%` | `2 / 21` | `63.16%` | `0` | `408 ms` | `216 MB` |

@@ -254,7 +254,124 @@ export function chooseUpscale(
 }
 
 /**
- * Pure bilinear RGBA image upscaler (works identically in browser and Node).
+ * Chooses integer upscale factor (1x..4x) tuned for small monospace code fonts
+ * (10–14 px lines upscale to ~38 px height for clearer punctuation & spacing).
+ */
+export function chooseCodeUpscale(
+  estimatedTextHeightPx: number,
+  targetHeightPx = 38,
+): 1 | 2 | 3 | 4 {
+  if (estimatedTextHeightPx <= 0 || !Number.isFinite(estimatedTextHeightPx)) {
+    return 1;
+  }
+  const ideal = Math.round(targetHeightPx / estimatedTextHeightPx);
+  if (ideal >= 4) return 4;
+  if (ideal === 3) return 3;
+  if (ideal === 2) return 2;
+  return 1;
+}
+
+function catmullRomWeight(t: number): number {
+  const a = -0.5;
+  const at = Math.abs(t);
+  if (at <= 1) {
+    return (a + 2) * at * at * at - (a + 3) * at * at + 1;
+  }
+  if (at < 2) {
+    return a * at * at * at - 5 * a * at * at + 8 * a * at - 4 * a;
+  }
+  return 0;
+}
+
+/**
+ * Estimates the border background RGB color using channel medians on a 10% frame.
+ */
+export function estimateBorderBackgroundRgb(
+  image: RgbaImage,
+): [number, number, number] {
+  const { width, height, data } = image;
+  if (width <= 0 || height <= 0) {
+    return [255, 255, 255];
+  }
+  const borderX = Math.max(1, Math.floor(width * 0.08));
+  const borderY = Math.max(1, Math.floor(height * 0.08));
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+
+  for (let y = 0; y < height; y++) {
+    const inEdgeY = y < borderY || y >= height - borderY;
+    for (let x = 0; x < width; x++) {
+      if (inEdgeY || x < borderX || x >= width - borderX) {
+        const idx = (y * width + x) * 4;
+        rs.push(data[idx]);
+        gs.push(data[idx + 1]);
+        bs.push(data[idx + 2]);
+      }
+    }
+  }
+  rs.sort((a, b) => a - b);
+  gs.sort((a, b) => a - b);
+  bs.sort((a, b) => a - b);
+  const mid = Math.floor(rs.length / 2);
+  return [rs[mid] ?? 255, gs[mid] ?? 255, bs[mid] ?? 255];
+}
+
+/**
+ * Maps each pixel by maximum RGB channel distance from the border background,
+ * rendering syntax-highlighted light or dark themes as dark ink on a light background.
+ */
+export function toBackgroundContrastGrayscale(image: RgbaImage): RgbaImage {
+  const { width, height, data } = image;
+  if (width <= 0 || height <= 0) {
+    return {
+      data: new Uint8ClampedArray(data),
+      width,
+      height,
+    };
+  }
+
+  const [bgR, bgG, bgB] = estimateBorderBackgroundRgb(image);
+  const totalPixels = width * height;
+  const dists = new Float32Array(totalPixels);
+  const hist = new Uint32Array(256);
+
+  for (let p = 0, i = 0; p < totalPixels; p++, i += 4) {
+    const d = Math.max(
+      Math.abs(data[i] - bgR),
+      Math.abs(data[i + 1] - bgG),
+      Math.abs(data[i + 2] - bgB),
+    );
+    dists[p] = d;
+    hist[Math.min(255, Math.round(d))] += 1;
+  }
+
+  const p99Target = Math.floor(totalPixels * 0.99);
+  let cumulative = 0;
+  let p99 = 255;
+  for (let v = 0; v < 256; v++) {
+    cumulative += hist[v];
+    if (cumulative >= p99Target) {
+      p99 = Math.max(20, v);
+      break;
+    }
+  }
+
+  const out = new Uint8ClampedArray(data.length);
+  for (let p = 0, i = 0; p < totalPixels; p++, i += 4) {
+    const norm = Math.min(1, dists[p] / p99);
+    const lum = Math.max(0, Math.min(255, Math.round(255 * (1 - norm))));
+    out[i] = lum;
+    out[i + 1] = lum;
+    out[i + 2] = lum;
+    out[i + 3] = data[i + 3];
+  }
+  return { data: out, width, height };
+}
+
+/**
+ * Pure Catmull-Rom bicubic RGBA image upscaler (preserves thin strokes and
+ * punctuation boundaries better than bilinear interpolation).
  */
 export function upscaleImage(image: RgbaImage, scale: number): RgbaImage {
   if (scale <= 1 || image.width <= 0 || image.height <= 0) {
@@ -272,37 +389,60 @@ export function upscaleImage(image: RgbaImage, scale: number): RgbaImage {
   const src = image.data;
   const out = new Uint8ClampedArray(dstW * dstH * 4);
 
+  const xs = new Int32Array(dstW * 4);
+  const xws = new Float32Array(dstW * 4);
+  for (let dx = 0; dx < dstW; dx++) {
+    const sx = ((dx + 0.5) / dstW) * srcW - 0.5;
+    const ix = Math.floor(sx);
+    for (let k = 0; k < 4; k++) {
+      const kx = k - 1;
+      xs[dx * 4 + k] = Math.max(0, Math.min(srcW - 1, ix + kx));
+      xws[dx * 4 + k] = catmullRomWeight(sx - (ix + kx));
+    }
+  }
+
   for (let dy = 0; dy < dstH; dy++) {
     const sy = ((dy + 0.5) / dstH) * srcH - 0.5;
-    const y0 = Math.max(0, Math.min(srcH - 1, Math.floor(sy)));
-    const y1 = Math.max(0, Math.min(srcH - 1, y0 + 1));
-    const fy = Math.max(0, sy - y0);
+    const iy = Math.floor(sy);
+    const y0 = Math.max(0, Math.min(srcH - 1, iy - 1));
+    const y1 = Math.max(0, Math.min(srcH - 1, iy));
+    const y2 = Math.max(0, Math.min(srcH - 1, iy + 1));
+    const y3 = Math.max(0, Math.min(srcH - 1, iy + 2));
+    const wy0 = catmullRomWeight(sy - (iy - 1));
+    const wy1 = catmullRomWeight(sy - iy);
+    const wy2 = catmullRomWeight(sy - (iy + 1));
+    const wy3 = catmullRomWeight(sy - (iy + 2));
+    const yIndices = [y0, y1, y2, y3];
+    const yWeights = [wy0, wy1, wy2, wy3];
 
     for (let dx = 0; dx < dstW; dx++) {
-      const sx = ((dx + 0.5) / dstW) * srcW - 0.5;
-      const x0 = Math.max(0, Math.min(srcW - 1, Math.floor(sx)));
-      const x1 = Math.max(0, Math.min(srcW - 1, x0 + 1));
-      const fx = Math.max(0, sx - x0);
-
-      const idx00 = (y0 * srcW + x0) * 4;
-      const idx10 = (y0 * srcW + x1) * 4;
-      const idx01 = (y1 * srcW + x0) * 4;
-      const idx11 = (y1 * srcW + x1) * 4;
-
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
-      const w11 = fx * fy;
-
+      const xOff = dx * 4;
       const dstIdx = (dy * dstW + dx) * 4;
-      for (let c = 0; c < 4; c++) {
-        out[dstIdx + c] = Math.round(
-          src[idx00 + c] * w00 +
-            src[idx10 + c] * w10 +
-            src[idx01 + c] * w01 +
-            src[idx11 + c] * w11,
-        );
+      let rAcc = 0;
+      let gAcc = 0;
+      let bAcc = 0;
+      let aAcc = 0;
+      let wSum = 0;
+
+      for (let ky = 0; ky < 4; ky++) {
+        const wy = yWeights[ky];
+        const rowOff = yIndices[ky] * srcW;
+        for (let kx = 0; kx < 4; kx++) {
+          const w = wy * xws[xOff + kx];
+          const srcIdx = (rowOff + xs[xOff + kx]) * 4;
+          rAcc += src[srcIdx] * w;
+          gAcc += src[srcIdx + 1] * w;
+          bAcc += src[srcIdx + 2] * w;
+          aAcc += src[srcIdx + 3] * w;
+          wSum += w;
+        }
       }
+
+      const norm = wSum || 1;
+      out[dstIdx] = Math.max(0, Math.min(255, Math.round(rAcc / norm)));
+      out[dstIdx + 1] = Math.max(0, Math.min(255, Math.round(gAcc / norm)));
+      out[dstIdx + 2] = Math.max(0, Math.min(255, Math.round(bAcc / norm)));
+      out[dstIdx + 3] = Math.max(0, Math.min(255, Math.round(aAcc / norm)));
     }
   }
 
@@ -355,6 +495,75 @@ export function prepareForOcr(
     scale,
     isDark: detectedDark,
   };
+}
+
+export interface PreparedCodeOcrResult {
+  image: RgbaImage;
+  steps: string[];
+  estimatedTextHeight: number;
+  scale: 1 | 2 | 3 | 4;
+  isDark: boolean;
+}
+
+/**
+ * Code-tuned preprocessing:
+ * Uses background-relative RGB distance (keeping all syntax colors uniformly crisp)
+ * and Catmull-Rom bicubic upscaling targeting ~38 px line height.
+ */
+export function prepareCodeForOcr(image: RgbaImage): PreparedCodeOcrResult {
+  const steps: string[] = [];
+  const detectedDark = isDarkBackground(toGrayscale(image));
+  let current = toBackgroundContrastGrayscale(image);
+  steps.push('bg-distance-contrast');
+
+  const estimatedTextHeight = estimateTextHeight(current);
+  const scale = chooseCodeUpscale(estimatedTextHeight);
+  if (scale > 1) {
+    current = upscaleImage(current, scale);
+    steps.push(`bicubic-upscale-${scale}x`);
+  }
+
+  return {
+    image: current,
+    steps,
+    estimatedTextHeight,
+    scale,
+    isDark: detectedDark,
+  };
+}
+
+/**
+ * Estimates character advance pitch using median width/length across multi-character
+ * tokens (`len >= 3`), avoiding narrow-punctuation skew on monospace code.
+ */
+export function estimateMonospaceCharWidth(
+  words: Array<{ text: string; bbox: { x0: number; x1: number } }>,
+): number {
+  const pitches: number[] = [];
+  let fallbackWidth = 0;
+  let fallbackChars = 0;
+
+  for (const w of words) {
+    const trimmed = w.text.trim();
+    const width = w.bbox.x1 - w.bbox.x0;
+    if (trimmed.length === 0 || width <= 0) continue;
+    fallbackWidth += width;
+    fallbackChars += trimmed.length;
+    if (trimmed.length >= 3) {
+      pitches.push(width / trimmed.length);
+    }
+  }
+
+  if (pitches.length > 0) {
+    pitches.sort((a, b) => a - b);
+    const med = pitches[Math.floor(pitches.length / 2)];
+    return Math.max(4, Math.min(30, med));
+  }
+
+  if (fallbackChars === 0) {
+    return 8;
+  }
+  return Math.max(4, Math.min(30, fallbackWidth / fallbackChars));
 }
 
 export function computeMeanWordConfidence(

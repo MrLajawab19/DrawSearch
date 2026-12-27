@@ -112,4 +112,13 @@ describe('OCR Layout: reconstructVisualLayout (FR-OCR-3)', () => {
     expect(lines[0]).toBe('Col1-A' + ' '.repeat(15) + 'Col2-A');
     expect(lines[1]).toBe('Col1-B' + ' '.repeat(15) + 'Col2-B');
   });
+
+  it('collapses punctuation bearing gaps below 2.15x charWidth into a single space', () => {
+    const words: OcrWord[] = [
+      { text: 'id:', confidence: 95, bbox: { x0: 0, y0: 0, x1: 24, y1: 18 } },
+      // Gap is 16px (~1.6x spaceWidth=10), which previously rounded to 2 spaces
+      { text: 'number;', confidence: 95, bbox: { x0: 40, y0: 0, x1: 110, y1: 18 } },
+    ];
+    expect(reconstructVisualLayout(words, { spaceWidth: 10 })).toBe('id: number;');
+  });
 });

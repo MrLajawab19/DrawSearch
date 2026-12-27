@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildOcrCandidates,
+  chooseCodeUpscale,
   chooseUpscale,
   computeMeanWordConfidence,
+  estimateMonospaceCharWidth,
   estimateTextHeight,
   filterReliableOcrWords,
   filterReliableOcrWordsWithReport,
@@ -11,12 +13,14 @@ import {
   isDarkBackground,
   isGarbageOcrToken,
   isLowConfidenceOcrResult,
+  prepareCodeForOcr,
   prepareForOcr,
   scoreOcrResult,
   selectHighestLocalContrastChannel,
   shouldAcceptExtraCandidate,
   shouldRunExtraOcrPasses,
   stretchContrast,
+  toBackgroundContrastGrayscale,
   toGrayscale,
   type RgbaImage,
 } from './imagePrep';
@@ -411,5 +415,45 @@ describe('imagePrep: extra-pass trigger, candidate acceptance gate & OCR scoring
       { text: '!=', confidence: 29, rule: 'code-low-confidence-lt30' },
       { text: 'x\u0000', confidence: 95, rule: 'code-unprintable' },
     ]);
+  });
+});
+
+describe('imagePrep: code preprocessing, bicubic upscaling & monospace pitch', () => {
+  it('renders syntax colors as dark ink on light ground via toBackgroundContrastGrayscale', () => {
+    // Dark VS Code background (#1e1e1e) with muted blue (#569cd6) and purple (#c586c0) tokens
+    const darkSyntax = makeSolidImage(60, 30, 30, 30, 30);
+    drawRect(darkSyntax, 10, 10, 16, 10, 86, 156, 214);
+    drawRect(darkSyntax, 32, 10, 16, 10, 197, 134, 192);
+
+    const gray = toBackgroundContrastGrayscale(darkSyntax);
+    // Background pixel should become near-white (>= 240)
+    expect(gray.data[0]).toBeGreaterThanOrEqual(240);
+    // Both colored foreground tokens should become crisp dark ink (< 90)
+    expect(gray.data[(14 * 60 + 14) * 4]).toBeLessThan(90);
+    expect(gray.data[(14 * 60 + 38) * 4]).toBeLessThan(90);
+  });
+
+  it('chooses up to 4x upscale for tiny code lines in prepareCodeForOcr', () => {
+    expect(chooseCodeUpscale(9)).toBe(4);
+    expect(chooseCodeUpscale(13)).toBe(3);
+    expect(chooseCodeUpscale(20)).toBe(2);
+
+    const tinyDark = makeSolidImage(60, 30, 20, 20, 20);
+    drawRect(tinyDark, 8, 10, 40, 9, 220, 220, 220);
+    const prep = prepareCodeForOcr(tinyDark);
+    expect(prep.scale).toBe(4);
+    expect(prep.image.width).toBe(240);
+    expect(prep.image.height).toBe(120);
+    expect(prep.steps).toContain('bg-distance-contrast');
+    expect(prep.steps).toContain('bicubic-upscale-4x');
+  });
+
+  it('estimates monospace character pitch from multi-char tokens without punctuation skew', () => {
+    const words = [
+      { text: ':', bbox: { x0: 0, x1: 3 } },
+      { text: 'value', bbox: { x0: 10, x1: 60 } }, // 50 / 5 = 10
+      { text: 'return', bbox: { x0: 70, x1: 130 } }, // 60 / 6 = 10
+    ];
+    expect(estimateMonospaceCharWidth(words)).toBe(10);
   });
 });
