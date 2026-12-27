@@ -3,9 +3,11 @@ import {
   checkBrackets,
   classifyCode,
   cleanText,
+  computeCodeLineDiffs,
   detectCode,
   fixIndentation,
   fixLookalikes,
+  fixSyntaxGlitches,
   guessLanguage,
   normalizeQuotes,
   stripLineNumbers,
@@ -213,5 +215,57 @@ describe('codeClean: classifyCode false-positive guard', () => {
     expect(classifyCode(noisyThumbnailOcr).language).toBe('unknown');
     expect(classifyCode(noisyAdOcr).isCode).toBe(false);
     expect(classifyCode(noisyAdOcr).language).toBe('unknown');
+  });
+});
+
+describe('codeClean: fixSyntaxGlitches & computeCodeLineDiffs', () => {
+  it('fixes #("/#( f-strings, @/® -> 0, =-[] / [(] / {), and missing Python colon without breaking comments or emails', () => {
+    const input = [
+      '# header comment: email "dev@example.com"',
+      'def demo(n):',
+      '    if n == @:',
+      '        print(#(1))',
+      '        print(#"val={n}")',
+      '    L=-[]',
+      '    M=[(]',
+      '    x =-l',
+      '    if n > ®',
+      '        return @',
+    ].join('\n');
+
+    const res = fixSyntaxGlitches(input, 'python');
+    const finalRes = cleanText(input, { forceCode: true });
+
+    expect(finalRes.cleaned).toBe(
+      [
+        '# header comment: email "dev@example.com"',
+        'def demo(n):',
+        '    if n == 0:',
+        '        print(f(1))',
+        '        print(f"val={n}")',
+        '    L=[]',
+        '    M=[]',
+        '    x =-1',
+        '    if n > 0:',
+        '        return 0',
+      ].join('\n'),
+    );
+    expect(res.changes.length).toBeGreaterThanOrEqual(6);
+    expect(finalRes.lineDiffs.length).toBeGreaterThanOrEqual(6);
+    expect(computeCodeLineDiffs('a\nb', 'a\nc')).toEqual([
+      { line: 2, original: 'b', cleaned: 'c' },
+    ]);
+  });
+
+  it('fixes Java inc{) and Go/Rust f{ headers while leaving decorators and unary -1 untouched', () => {
+    const goInput = 'func add(a int, b int) int f{\n    x = -1\n    return x\n}';
+    expect(fixSyntaxGlitches(goInput, 'go').text).toBe(
+      'func add(a int, b int) int {\n    x = -1\n    return x\n}',
+    );
+    expect(fixSyntaxGlitches('public void inc{) {\n}', 'java').text).toBe(
+      'public void inc() {\n}',
+    );
+    const decorator = '@staticmethod\ndef foo():\n    pass';
+    expect(cleanText(decorator).cleaned).toBe(decorator);
   });
 });

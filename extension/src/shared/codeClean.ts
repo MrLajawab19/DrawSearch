@@ -44,9 +44,21 @@ export function classifyCode(text: string): CodeClassification {
 }
 
 export interface CodeChange {
-  step: 'line-numbers' | 'prompts' | 'quotes' | 'indentation' | 'lookalikes';
+  step:
+    | 'line-numbers'
+    | 'prompts'
+    | 'quotes'
+    | 'indentation'
+    | 'lookalikes'
+    | 'syntax';
   line: number;
   description: string;
+}
+
+export interface CodeLineDiff {
+  line: number;
+  original: string;
+  cleaned: string;
 }
 
 export interface CleanTextOptions {
@@ -57,6 +69,7 @@ export interface CleanTextOptions {
 export interface CleanTextResult {
   cleaned: string;
   changes: CodeChange[];
+  lineDiffs: CodeLineDiff[];
   language: string;
   warnings: string[];
 }
@@ -612,21 +625,34 @@ export function fixLookalikes(text: string): LookalikeResult {
           continue;
         }
 
-        // Handle clear standalone O -> 0 or l -> 1 in value positions (e.g. "= O;", "[O]", "return O;")
+        // Handle clear standalone O -> 0 or l -> 1 in value positions (e.g. "= O;", "[O]", "return O;", "=-l")
         if (tok === 'O' || tok === 'l') {
-          const prevNonSpace = out.trimEnd().slice(-1);
+          const trimmedOut = out.trimEnd();
+          const prevNonSpace = trimmedOut.slice(-1);
+          const beforeUnaryMinus =
+            prevNonSpace === '-'
+              ? trimmedOut.slice(0, -1).trimEnd().slice(-1)
+              : '';
           const restTrimmed = line.slice(j).trimStart();
           const nextNonSpace = restTrimmed[0] ?? '';
           const precededByValueCtx =
             prevNonSpace === '=' ||
             prevNonSpace === '[' ||
             prevNonSpace === ',' ||
-            /\b(?:return|case)\s+$/.test(out);
+            /\b(?:return|case)\s+$/.test(out) ||
+            (prevNonSpace === '-' &&
+              (beforeUnaryMinus === '=' ||
+                beforeUnaryMinus === '(' ||
+                beforeUnaryMinus === '[' ||
+                beforeUnaryMinus === ',' ||
+                beforeUnaryMinus === ':' ||
+                /\breturn\s+-$/.test(trimmedOut)));
           const followedByDelim =
             nextNonSpace === ';' ||
             nextNonSpace === ']' ||
             nextNonSpace === ',' ||
             nextNonSpace === ')' ||
+            nextNonSpace === ':' ||
             nextNonSpace === '';
 
           if (precededByValueCtx && followedByDelim) {
@@ -658,6 +684,233 @@ export function fixLookalikes(text: string): LookalikeResult {
     text: updatedLines.join('\n'),
     changes,
   };
+}
+
+/**
+ * Conservative syntax-aware OCR glitch fixes (run only on confirmed code,
+ * strictly outside strings & comments, recording every transformation).
+ */
+export function fixSyntaxGlitches(
+  text: string,
+  language: string,
+): LookalikeResult {
+  const lines = text.split(/\r?\n/);
+  const changes: CodeChange[] = [];
+  const updatedLines: string[] = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    let line = lines[lineIdx];
+    const lineNumber = lineIdx + 1;
+
+    // Split non-comment code portion vs trailing comment outside quotes
+    let out = '';
+    let i = 0;
+    let quoteChar: string | null = null;
+    while (i < line.length) {
+      const ch = line[i];
+
+      if (quoteChar) {
+        if (ch === '\\' && i + 1 < line.length) {
+          out += ch + line[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === quoteChar) {
+          quoteChar = null;
+        }
+        out += ch;
+        i++;
+        continue;
+      }
+
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quoteChar = ch;
+        out += ch;
+        i++;
+        continue;
+      }
+
+      // Preserve line comments verbatim (except '#(' or '#"' f-string prefixes inside calls/exprs)
+      if (ch === '/' && line[i + 1] === '/') {
+        out += line.slice(i);
+        break;
+      }
+
+      if (ch === '#') {
+        const nextCh = line[i + 1] ?? '';
+        const isPythonOrUnknown = language === 'python' || language === 'unknown';
+        const looksLikeFStringPrefix =
+          isPythonOrUnknown &&
+          (nextCh === '(' || nextCh === '"' || nextCh === "'") &&
+          (/[=(,[]\s*$/.test(out) || /\b(?:print|return)\s*\(?\s*$/.test(out));
+
+        if (looksLikeFStringPrefix) {
+          out += 'f';
+          changes.push({
+            step: 'syntax',
+            line: lineNumber,
+            description: `Replaced "#${nextCh}" with "f${nextCh}"`,
+          });
+          i++;
+          continue;
+        }
+
+        if (i === 0 || /\s/.test(line[i - 1])) {
+          out += line.slice(i);
+          break;
+        }
+      }
+
+      // Slashed zero read as '@' or '®' in digits (e.g. 8@80) or delimited operator value contexts
+      if (ch === '@' || ch === '\u00AE') {
+        const prevChar = out.slice(-1);
+        const nextChar = line[i + 1] ?? '';
+        const insideDigits = /\d/.test(prevChar) && /\d/.test(nextChar);
+        const prevTrim = out.trimEnd();
+        const restTrim = line.slice(i + 1).trimStart();
+        const nextNonSpace = restTrim[0] ?? '';
+        const operatorValueCtx =
+          /(?:==|!=|<=|>=|[<>:[{=,]|\breturn|\bcase)$/.test(prevTrim) &&
+          (nextNonSpace === '' ||
+            /[,:;)\]=+\-*/%}]/.test(nextNonSpace) ||
+            restTrim.startsWith('=>'));
+
+        if (insideDigits || operatorValueCtx) {
+          out += '0';
+          changes.push({
+            step: 'syntax',
+            line: lineNumber,
+            description: `Replaced misread "${ch}" with "0"`,
+          });
+          i++;
+          continue;
+        }
+      }
+
+      // Unbalanced empty parens/brackets misread as "[(]" or "{)" or "=-[...]"
+      if (
+        ch === '[' &&
+        line.slice(i, i + 3) === '[(]' &&
+        /[=,:([]\s*$|\breturn\s+$/.test(out)
+      ) {
+        out += '[]';
+        changes.push({
+          step: 'syntax',
+          line: lineNumber,
+          description: 'Repaired "[(]" to "[]"',
+        });
+        i += 3;
+        continue;
+      }
+
+      if (
+        ch === '{' &&
+        line[i + 1] === ')' &&
+        /[A-Za-z0-9_]$/.test(out)
+      ) {
+        out += '()';
+        changes.push({
+          step: 'syntax',
+          line: lineNumber,
+          description: 'Repaired "{)" to "()"',
+        });
+        i += 2;
+        continue;
+      }
+
+      if (
+        ch === '=' &&
+        line[i + 1] === '-' &&
+        (line[i + 2] === '[' || line[i + 2] === '{')
+      ) {
+        out += '=';
+        changes.push({
+          step: 'syntax',
+          line: lineNumber,
+          description: 'Removed stray "-" in "=-" before bracket',
+        });
+        i += 2;
+        continue;
+      }
+
+      out += ch;
+      i++;
+    }
+
+    line = out;
+
+    // Repair Go/Rust function declaration trailing " f{" -> " {" when stray glyph precedes brace
+    if (language === 'go' || language === 'rust') {
+      const fBraceMatch = line.match(/^(\s*(?:func|fn)\b.+\))\s*(?:(\S.*?)\s+)?f\{(\s*)$/);
+      if (fBraceMatch && fBraceMatch[2]) {
+        line = `${fBraceMatch[1]} ${fBraceMatch[2]} {${fBraceMatch[3]}`;
+        changes.push({
+          step: 'syntax',
+          line: lineNumber,
+          description: 'Repaired trailing "f{" to "{" in function header',
+        });
+      }
+    }
+
+    // Repair missing Python block colon when next non-empty line indents deeper
+    if (
+      language === 'python' &&
+      /^\s*(?:if\s+.+|elif\s+.+|else|for\s+\w+\s+in\s+.+|while\s+.+|def\s+\w+\s*\([^)]*\)|class\s+\w+(?:\([^)]*\))?)\s*$/.test(
+        line,
+      ) &&
+      !/[:\\,([{]\s*$/.test(line)
+    ) {
+      const curIndent = (line.match(/^( *)/) || ['', ''])[1].length;
+      let nextIndent: number | null = null;
+      for (let k = lineIdx + 1; k < lines.length; k++) {
+        if (lines[k].trim().length > 0) {
+          nextIndent = (lines[k].match(/^( *)/) || ['', ''])[1].length;
+          break;
+        }
+      }
+      if (nextIndent !== null && nextIndent > curIndent) {
+        line = `${line.trimEnd()}:`;
+        changes.push({
+          step: 'syntax',
+          line: lineNumber,
+          description: 'Restored missing ":" on indented Python block header',
+        });
+      }
+    }
+
+    updatedLines.push(line);
+  }
+
+  return {
+    text: updatedLines.join('\n'),
+    changes,
+  };
+}
+
+/**
+ * Computes per-line differences between original OCR text and cleaned output.
+ */
+export function computeCodeLineDiffs(
+  originalText: string,
+  cleanedText: string,
+): CodeLineDiff[] {
+  const origLines = originalText.split(/\r?\n/);
+  const cleanLines = cleanedText.split(/\r?\n/);
+  const maxLen = Math.max(origLines.length, cleanLines.length);
+  const diffs: CodeLineDiff[] = [];
+
+  for (let i = 0; i < maxLen; i++) {
+    const orig = origLines[i] ?? '';
+    const clean = cleanLines[i] ?? '';
+    if (orig !== clean) {
+      diffs.push({
+        line: i + 1,
+        original: orig,
+        cleaned: clean,
+      });
+    }
+  }
+  return diffs;
 }
 
 /**
@@ -964,6 +1217,7 @@ export function cleanText(
     return {
       cleaned: text,
       changes: [],
+      lineDiffs: [],
       language: 'unknown',
       warnings: [],
     };
@@ -1018,12 +1272,21 @@ export function cleanText(
     current = lookalikeRes.text;
   }
 
+  const detectedLang = guessLanguage(current);
+  const syntaxRes = fixSyntaxGlitches(current, detectedLang);
+  if (syntaxRes.text !== current) {
+    changes.push(...syntaxRes.changes);
+    current = syntaxRes.text;
+  }
+
   const warnings = checkBrackets(current);
   const language = guessLanguage(current);
+  const lineDiffs = computeCodeLineDiffs(text, current);
 
   return {
     cleaned: current,
     changes,
+    lineDiffs,
     language,
     warnings,
   };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OcrWord } from './layout';
 import {
+  analyzeOcrConfidence,
   computeFloatingToolbarPosition,
   computeSelectedLineHighlightRects,
   extendSelection,
@@ -225,5 +226,14 @@ describe('wordSelection: computeSelectedLineHighlightRects & gap anchor', () => 
     expect(idx).not.toBeNull();
     expect(ordered[idx!].lineIndex).toBe(0);
     expect([0, 1]).toContain(idx);
+  });
+
+  it('summarizes uncertain lines and tokens below threshold via analyzeOcrConfidence', () => {
+    const ordered = orderWordsInReadingOrder(makeParagraphWords());
+    // beta has confidence 40 on lineIndex 1 (1-based line 2)
+    const summary = analyzeOcrConfidence(ordered, 60);
+    expect(summary.uncertainLines).toEqual([2]);
+    expect(summary.uncertainWords).toEqual([{ line: 2, text: 'beta', confidence: 40 }]);
+    expect(summary.meanConfidence).toBe(Math.round((95 + 90 + 85 + 40 + 78) / 5));
   });
 });

@@ -116,6 +116,7 @@ import {
   WORD_UNSELECTED_STROKE_COLOR,
 } from '../shared/selectionStyle';
 import {
+  analyzeOcrConfidence,
   computeFloatingToolbarPosition,
   computeSelectedLineHighlightRects,
   extendSelection,
@@ -204,9 +205,12 @@ class DrawSearchOverlay {
   private qrOpenBtn: HTMLButtonElement | null = null;
   private codeControlsRow: HTMLDivElement | null = null;
   private codeBadgeEl: HTMLSpanElement | null = null;
+  private codeConfBadgeEl: HTMLSpanElement | null = null;
   private codeChangesEl: HTMLSpanElement | null = null;
   private cleanupToggle: HTMLInputElement | null = null;
+  private showDiffBtn: HTMLButtonElement | null = null;
   private showOriginalBtn: HTMLButtonElement | null = null;
+  private codeDiffViewEl: HTMLDivElement | null = null;
   private bracketWarningEl: HTMLDivElement | null = null;
   private extractedTextArea: HTMLTextAreaElement | null = null;
   private questionInput: HTMLInputElement | null = null;
@@ -216,6 +220,8 @@ class DrawSearchOverlay {
   private readWithAiBtn: HTMLButtonElement | null = null;
   private copyBtn: HTMLButtonElement | null = null;
   private copyBtnText: HTMLSpanElement | null = null;
+  private copyRawBtn: HTMLButtonElement | null = null;
+  private copyRawBtnText: HTMLSpanElement | null = null;
   private copyMarkdownBtn: HTMLButtonElement | null = null;
   private copyMarkdownBtnText: HTMLSpanElement | null = null;
   private googleBtn: HTMLButtonElement | null = null;
@@ -273,6 +279,7 @@ class DrawSearchOverlay {
   private isOcrRunning = false;
   private isLowQualityOcr = false;
   private isCodeDetected = false;
+  private isCodeDiffVisible = false;
   private defaultAiDestination: AiDestinationId = DEFAULT_AI_DESTINATION;
 
   private rawOcrText = '';
@@ -385,6 +392,7 @@ class DrawSearchOverlay {
         <div id="code-controls-row" class="code-controls-row hidden">
           <div class="code-meta-left">
             <span id="code-badge" class="code-badge hidden">Code detected</span>
+            <span id="code-conf-badge" class="code-conf-badge hidden"></span>
             <span id="code-changes-count" class="code-changes-count"></span>
           </div>
           <div class="code-meta-right">
@@ -392,9 +400,11 @@ class DrawSearchOverlay {
               <input id="cleanup-toggle" type="checkbox" />
               <span>Clean up code</span>
             </label>
+            <button id="show-diff-btn" class="link-btn hidden" type="button">Show diff</button>
             <button id="show-original-btn" class="link-btn hidden" type="button">Show original</button>
           </div>
         </div>
+        <div id="code-diff-view" class="code-diff-view hidden" role="region" aria-label="Original vs cleaned code differences"></div>
         <div id="bracket-warning" class="bracket-warning hidden"></div>
         <div class="panel-body">
           <textarea
@@ -419,6 +429,9 @@ class DrawSearchOverlay {
           </button>
           <button id="copy-btn" class="action-btn primary hidden" type="button" title="Copy text (Enter or Ctrl+C)">
             <span id="copy-btn-text">Copy text</span>
+          </button>
+          <button id="copy-raw-btn" class="action-btn hidden" type="button" title="Copy original unedited OCR text">
+            <span id="copy-raw-btn-text">Copy raw</span>
           </button>
           <button id="chatgpt-btn" class="action-btn" type="button" data-dest="chatgpt">Ask ChatGPT</button>
           <button id="claude-btn" class="action-btn" type="button" data-dest="claude">Ask Claude</button>
@@ -539,15 +552,24 @@ class DrawSearchOverlay {
     this.codeBadgeEl = shadow.getElementById(
       'code-badge',
     ) as HTMLSpanElement | null;
+    this.codeConfBadgeEl = shadow.getElementById(
+      'code-conf-badge',
+    ) as HTMLSpanElement | null;
     this.codeChangesEl = shadow.getElementById(
       'code-changes-count',
     ) as HTMLSpanElement | null;
     this.cleanupToggle = shadow.getElementById(
       'cleanup-toggle',
     ) as HTMLInputElement | null;
+    this.showDiffBtn = shadow.getElementById(
+      'show-diff-btn',
+    ) as HTMLButtonElement | null;
     this.showOriginalBtn = shadow.getElementById(
       'show-original-btn',
     ) as HTMLButtonElement | null;
+    this.codeDiffViewEl = shadow.getElementById(
+      'code-diff-view',
+    ) as HTMLDivElement | null;
     this.bracketWarningEl = shadow.getElementById(
       'bracket-warning',
     ) as HTMLDivElement | null;
@@ -574,6 +596,12 @@ class DrawSearchOverlay {
     ) as HTMLButtonElement | null;
     this.copyBtnText = shadow.getElementById(
       'copy-btn-text',
+    ) as HTMLSpanElement | null;
+    this.copyRawBtn = shadow.getElementById(
+      'copy-raw-btn',
+    ) as HTMLButtonElement | null;
+    this.copyRawBtnText = shadow.getElementById(
+      'copy-raw-btn-text',
     ) as HTMLSpanElement | null;
     this.copyMarkdownBtn = shadow.getElementById(
       'copy-markdown-btn',
@@ -1253,6 +1281,7 @@ class DrawSearchOverlay {
     this.clearWordSelectionState();
     this.copyBtn?.classList.add('primary');
     this.isCodeDetected = false;
+    this.isCodeDiffVisible = false;
     this.rawOcrText = '';
     this.latestCleanResult = null;
     this.detectedLanguage = 'unknown';
@@ -1267,6 +1296,28 @@ class DrawSearchOverlay {
     }
     if (this.codeControlsRow) {
       this.codeControlsRow.classList.add('hidden');
+    }
+    if (this.codeConfBadgeEl) {
+      this.codeConfBadgeEl.classList.add('hidden');
+      this.codeConfBadgeEl.classList.remove('warn');
+      this.codeConfBadgeEl.textContent = '';
+    }
+    if (this.showDiffBtn) {
+      this.showDiffBtn.classList.add('hidden');
+      this.showDiffBtn.textContent = 'Show diff';
+    }
+    if (this.codeDiffViewEl) {
+      this.codeDiffViewEl.classList.add('hidden');
+      this.codeDiffViewEl.replaceChildren();
+    }
+    if (this.copyRawBtn && this.copyRawBtnText) {
+      this.copyRawBtn.classList.add('hidden');
+      this.copyRawBtn.classList.remove('copied');
+      this.copyRawBtnText.textContent = 'Copy raw';
+    }
+    if (this.copyBtn && this.copyBtnText) {
+      this.copyBtn.classList.remove('copied');
+      this.copyBtnText.textContent = 'Copy text';
     }
     if (this.bracketWarningEl) {
       this.bracketWarningEl.classList.add('hidden');
@@ -1711,6 +1762,10 @@ class DrawSearchOverlay {
 
     if (!this.rawOcrText.trim() || this.panelMode !== 'text' || this.isOcrRunning) {
       this.codeControlsRow.classList.add('hidden');
+      this.codeConfBadgeEl?.classList.add('hidden');
+      this.showDiffBtn?.classList.add('hidden');
+      this.codeDiffViewEl?.classList.add('hidden');
+      this.copyRawBtn?.classList.add('hidden');
       this.bracketWarningEl?.classList.add('hidden');
       return;
     }
@@ -1726,8 +1781,48 @@ class DrawSearchOverlay {
       }
     }
 
+    const selectedWords =
+      this.wordSelection && this.wordSelection.end >= this.wordSelection.start
+        ? this.ocrIndexedWords.slice(
+            this.wordSelection.start,
+            this.wordSelection.end + 1,
+          )
+        : this.ocrIndexedWords;
+    const confSummary = analyzeOcrConfidence(selectedWords, 60);
+
+    if (this.codeConfBadgeEl) {
+      if (
+        (this.isCodeDetected || confSummary.uncertainWords.length > 0) &&
+        selectedWords.length > 0
+      ) {
+        this.codeConfBadgeEl.classList.remove('hidden');
+        if (confSummary.uncertainWords.length > 0) {
+          this.codeConfBadgeEl.classList.add('warn');
+          const lineLabels = confSummary.uncertainLines
+            .slice(0, 3)
+            .map((l) => `L${l}`)
+            .join(', ');
+          const extraLines = confSummary.uncertainLines.length > 3 ? '…' : '';
+          this.codeConfBadgeEl.textContent = `Check ${lineLabels}${extraLines} (${confSummary.meanConfidence}%)`;
+          const preview = confSummary.uncertainWords
+            .slice(0, 6)
+            .map((w) => `L${w.line} "${w.text}" (${w.confidence}%)`)
+            .join(', ');
+          this.codeConfBadgeEl.title = `Uncertain OCR tokens: ${preview}`;
+        } else {
+          this.codeConfBadgeEl.classList.remove('warn');
+          this.codeConfBadgeEl.textContent = `Conf ${confSummary.meanConfidence}%`;
+          this.codeConfBadgeEl.title = `Mean OCR confidence ${confSummary.meanConfidence}%`;
+        }
+      } else {
+        this.codeConfBadgeEl.classList.add('hidden');
+        this.codeConfBadgeEl.classList.remove('warn');
+      }
+    }
+
     const isCleanedActive = this.cleanupToggle.checked;
     const changeCount = this.latestCleanResult?.changes.length ?? 0;
+    const lineDiffs = this.latestCleanResult?.lineDiffs ?? [];
 
     if (this.codeChangesEl) {
       if (isCleanedActive && changeCount > 0) {
@@ -1739,12 +1834,47 @@ class DrawSearchOverlay {
       }
     }
 
+    if (this.showDiffBtn) {
+      if (isCleanedActive && lineDiffs.length > 0) {
+        this.showDiffBtn.classList.remove('hidden');
+        this.showDiffBtn.textContent = this.isCodeDiffVisible
+          ? 'Hide diff'
+          : 'Show diff';
+      } else {
+        this.showDiffBtn.classList.add('hidden');
+        this.isCodeDiffVisible = false;
+      }
+    }
+
+    if (this.codeDiffViewEl) {
+      if (this.isCodeDiffVisible && isCleanedActive && lineDiffs.length > 0) {
+        this.renderCodeDiffView(lineDiffs);
+        this.codeDiffViewEl.classList.remove('hidden');
+      } else {
+        this.codeDiffViewEl.classList.add('hidden');
+        this.codeDiffViewEl.replaceChildren();
+      }
+    }
+
     if (this.showOriginalBtn) {
       if (isCleanedActive && this.extractedTextArea?.value !== this.rawOcrText) {
         this.showOriginalBtn.classList.remove('hidden');
       } else {
         this.showOriginalBtn.classList.add('hidden');
       }
+    }
+
+    if (this.copyBtn && this.copyBtnText && !this.copyBtn.classList.contains('copied')) {
+      this.copyBtnText.textContent =
+        this.isCodeDetected && isCleanedActive && changeCount > 0
+          ? 'Copy cleaned'
+          : 'Copy text';
+    }
+
+    if (this.copyRawBtn) {
+      const showRawBtn = this.isCodeDetected && this.rawOcrText.trim().length > 0;
+      this.copyRawBtn.classList.toggle('hidden', !showRawBtn);
+      this.copyRawBtn.disabled = !showRawBtn;
     }
 
     if (this.bracketWarningEl) {
@@ -2485,6 +2615,37 @@ class DrawSearchOverlay {
     }
   }
 
+  private renderCodeDiffView(
+    lineDiffs: Array<{ line: number; original: string; cleaned: string }>,
+  ): void {
+    if (!this.codeDiffViewEl) {
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const diff of lineDiffs.slice(0, 12)) {
+      const entry = document.createElement('div');
+      entry.className = 'code-diff-entry';
+
+      const delEl = document.createElement('div');
+      delEl.className = 'code-diff-del';
+      delEl.textContent = `L${diff.line} - ${diff.original}`;
+
+      const addEl = document.createElement('div');
+      addEl.className = 'code-diff-add';
+      addEl.textContent = `L${diff.line} + ${diff.cleaned}`;
+
+      entry.appendChild(delEl);
+      entry.appendChild(addEl);
+      fragment.appendChild(entry);
+    }
+    this.codeDiffViewEl.replaceChildren(fragment);
+  }
+
+  private onShowDiffClick = (): void => {
+    this.isCodeDiffVisible = !this.isCodeDiffVisible;
+    this.updateCodeUiControls();
+  };
+
   private onCleanupToggleChange = (): void => {
     if (!this.cleanupToggle || !this.extractedTextArea || !this.rawOcrText) {
       return;
@@ -2497,6 +2658,7 @@ class DrawSearchOverlay {
       }
       this.extractedTextArea.value = this.latestCleanResult.cleaned;
     } else {
+      this.isCodeDiffVisible = false;
       this.extractedTextArea.value = this.rawOcrText;
     }
 
@@ -2509,6 +2671,7 @@ class DrawSearchOverlay {
       return;
     }
     this.cleanupToggle.checked = false;
+    this.isCodeDiffVisible = false;
     this.extractedTextArea.value = this.rawOcrText;
     this.refreshErrorIndicator();
     this.applyPanelVisibility();
@@ -2636,6 +2799,20 @@ class DrawSearchOverlay {
         this.wordTbCopyBtn.classList.add('copied');
         this.wordTbCopyBtn.textContent = '✓ Copied!';
       }
+      this.scheduleClose(320);
+    }
+  };
+
+  private copyRawText = async (): Promise<void> => {
+    const text = this.rawOcrText;
+    if (!text) {
+      return;
+    }
+
+    const copied = await this.writePlainTextToClipboard(text);
+    if (copied && this.copyRawBtn && this.copyRawBtnText) {
+      this.copyRawBtn.classList.add('copied');
+      this.copyRawBtnText.textContent = '✓ Copied raw';
       this.scheduleClose(320);
     }
   };
@@ -3649,6 +3826,10 @@ class DrawSearchOverlay {
     void this.copyExtractedText();
   };
 
+  private onCopyRawClick = (): void => {
+    void this.copyRawText();
+  };
+
   private onCopyMarkdownClick = (): void => {
     void this.copyAsMarkdown();
   };
@@ -3707,6 +3888,7 @@ class DrawSearchOverlay {
     this.extractedTextArea?.addEventListener('input', this.onTextAreaInput);
     this.questionInput?.addEventListener('input', this.applyPanelVisibility);
     this.cleanupToggle?.addEventListener('change', this.onCleanupToggleChange);
+    this.showDiffBtn?.addEventListener('click', this.onShowDiffClick);
     this.showOriginalBtn?.addEventListener('click', this.onShowOriginalClick);
     this.backToImageBtn?.addEventListener('click', this.returnToImageMode);
     this.turnOnAutoAttachBtn?.addEventListener(
@@ -3721,6 +3903,7 @@ class DrawSearchOverlay {
     this.readWithAiBtn?.addEventListener('click', this.onReadWithAiClick);
     this.tryReadWithAiBtn?.addEventListener('click', this.onTryReadWithAiClick);
     this.copyBtn?.addEventListener('click', this.onCopyClick);
+    this.copyRawBtn?.addEventListener('click', this.onCopyRawClick);
     this.wordTbCopyBtn?.addEventListener('click', this.onCopyClick);
     this.wordTbChatgptBtn?.addEventListener('click', this.onChatgptClick);
     this.wordTbClaudeBtn?.addEventListener('click', this.onClaudeClick);

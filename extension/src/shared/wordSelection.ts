@@ -397,3 +397,55 @@ export function computeFloatingToolbarPosition(
 
   return { x: Math.round(x), y: Math.round(y) };
 }
+
+export interface UncertainWordInfo {
+  line: number;
+  text: string;
+  confidence: number;
+}
+
+export interface OcrConfidenceSummary {
+  meanConfidence: number;
+  uncertainWords: UncertainWordInfo[];
+  uncertainLines: number[];
+}
+
+/**
+ * Summarizes per-word and per-line OCR confidence for UI badges and explicit
+ * verification hints instead of letting uncertain tokens pass silently.
+ */
+export function analyzeOcrConfidence(
+  words: IndexedWord[],
+  threshold = 60,
+): OcrConfidenceSummary {
+  if (words.length === 0) {
+    return {
+      meanConfidence: 0,
+      uncertainWords: [],
+      uncertainLines: [],
+    };
+  }
+
+  let confSum = 0;
+  const uncertainWords: UncertainWordInfo[] = [];
+  const lineSet = new Set<number>();
+
+  for (const w of words) {
+    confSum += w.confidence;
+    if (w.confidence < threshold) {
+      const line = w.lineIndex + 1;
+      lineSet.add(line);
+      uncertainWords.push({
+        line,
+        text: w.text,
+        confidence: Math.round(w.confidence),
+      });
+    }
+  }
+
+  return {
+    meanConfidence: Math.round(confSum / words.length),
+    uncertainWords,
+    uncertainLines: Array.from(lineSet).sort((a, b) => a - b),
+  };
+}

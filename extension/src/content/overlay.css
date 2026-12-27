@@ -429,6 +429,60 @@ kbd {
   display: none;
 }
 
+.code-conf-badge {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.code-conf-badge.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.code-conf-badge.hidden {
+  display: none;
+}
+
+.code-diff-view {
+  max-height: 116px;
+  overflow-y: auto;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.code-diff-view.hidden {
+  display: none;
+}
+
+.code-diff-entry + .code-diff-entry {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.2);
+}
+
+.code-diff-del {
+  color: #fda4af;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.code-diff-add {
+  color: #86efac;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 .code-changes-count {
   color: #94a3b8;
   font-size: 11px;
