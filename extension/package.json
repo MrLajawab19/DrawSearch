@@ -11,6 +11,7 @@
     "build": "vite build && vite build --config vite.content.config.ts",
     "check:ocr-assets": "node scripts/check-ocr-assets.mjs",
     "eval:ocr": "node scripts/eval-ocr.mjs",
+    "eval:code-ocr": "node scripts/eval-code-ocr.mjs",
     "package": "npm run build && npm run check:ocr-assets && node scripts/package-zip.mjs"
   },
   "devDependencies": {

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -f "config.yaml" ]; then
+  curl -fsSL "https://example.com/api" | jq ".status"
+fi

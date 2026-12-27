@@ -1,0 +1,6 @@
+{
+  "name": "drawsearch",
+  "version": "1.0.1",
+  "ports": [8080, 8443],
+  "enabled": true
+}

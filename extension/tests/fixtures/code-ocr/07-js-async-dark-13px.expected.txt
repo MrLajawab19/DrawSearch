@@ -1,0 +1,6 @@
+async function fetchData(url) {
+  const res = await fetch(url);
+  if (res.status !== 200 && !res.ok) {
+    throw new Error("HTTP 500");
+  }
+}

@@ -1,0 +1,6 @@
+fn find_item(items: &[i32]) -> Option<i32> {
+    match items.first() {
+        Some(&val) if val > 0 => Some(val),
+        _ => None,
+    }
+}

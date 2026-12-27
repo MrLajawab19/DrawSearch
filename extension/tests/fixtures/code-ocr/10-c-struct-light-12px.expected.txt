@@ -1,0 +1,7 @@
+#include <stdio.h>
+struct Node { int val; struct Node *next; };
+int main() {
+    struct Node *p = NULL;
+    printf("%d\n", p->val);
+    return 0;
+}

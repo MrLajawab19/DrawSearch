@@ -1,0 +1,6 @@
+.btn-primary {
+  display: inline-flex;
+  padding: 6px 12px;
+  border: 1px solid #38bdf8;
+  border-radius: 8px;
+}

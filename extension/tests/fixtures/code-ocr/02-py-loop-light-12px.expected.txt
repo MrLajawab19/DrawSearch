@@ -1,0 +1,6 @@
+def calc(n):
+    L = []
+    if n > 0:
+        print(f(1))
+    L=[]
+    return L

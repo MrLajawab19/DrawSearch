@@ -1,0 +1,4 @@
+export interface Item { id: number; label: string; }
+const mapFn = (items: Item[]): Record<string, number> => {
+  return {};
+};

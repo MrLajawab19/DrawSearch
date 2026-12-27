@@ -1,0 +1,5 @@
+Use this Python helper first:
+def greet(name):
+    print(f"Hi {name}")
+Then run the test suite from your shell:
+npm test && npm run build

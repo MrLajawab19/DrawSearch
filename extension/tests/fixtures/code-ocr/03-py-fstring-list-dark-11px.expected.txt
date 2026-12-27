@@ -1,0 +1,5 @@
+# map codes
+d = {0: "O", 1: "l"}
+x = -1
+if n != 0:
+    print(f(1))

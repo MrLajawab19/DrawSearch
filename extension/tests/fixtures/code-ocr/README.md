@@ -1,0 +1,15 @@
+# Code OCR Benchmark Fixtures
+
+Labeled light/dark screenshots across Python, TypeScript, JavaScript, Java, C++, C, Go, Rust, SQL, HTML, CSS, Bash, JSON, YAML, mixed prose+code, and prose controls.
+
+Run end-to-end evaluation (preprocessing -> Tesseract -> word filter -> visual layout -> `codeClean`):
+
+```bash
+npm run eval:code-ocr
+```
+
+## Benchmark History (21 Code/Mixed/Prose Samples + 6 Banner Regression Controls)
+
+| Phase | Avg Char Acc | Exact-Line Acc | Indent Acc | Exact Blocks | Lang ID Acc | Prose FP | Avg ms | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Baseline (`fb3d373`)** | `88.42%` | `41.94%` | `86.93%` | `0 / 21` | `57.89%` | `0` | `290 ms` | `198 MB` |

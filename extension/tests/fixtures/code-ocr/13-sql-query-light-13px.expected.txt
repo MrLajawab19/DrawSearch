@@ -1,0 +1,5 @@
+SELECT u.id, u.email
+FROM users u
+JOIN orders o ON o.user_id = u.id
+WHERE u.active = 1 AND o.total >= 100
+ORDER BY o.created_at DESC;
