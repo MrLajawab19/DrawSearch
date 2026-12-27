@@ -66,6 +66,24 @@ export interface CleanTextOptions {
   forceCode?: boolean;
 }
 
+export interface ExtractedBlock {
+  kind: 'code' | 'prose';
+  language: string;
+  startLine: number;
+  endLine: number;
+  raw: string;
+  cleaned: string;
+  changes: CodeChange[];
+  lineDiffs: CodeLineDiff[];
+  warnings: string[];
+}
+
+export interface CleanMixedResult extends CleanTextResult {
+  blocks: ExtractedBlock[];
+  codeBlockCount: number;
+  languages: string[];
+}
+
 export interface CleanTextResult {
   cleaned: string;
   changes: CodeChange[];
@@ -152,6 +170,13 @@ export function detectCode(text: string): DetectCodeResult {
   ).length;
   if (promptMatches >= 1) {
     score += 2.5;
+  }
+  if (
+    /^\s*(?:npm|npx|pip|git|curl|docker|pytest|cargo)\s+[a-z0-9._-]+(?:\s|$)/m.test(
+      fullText,
+    )
+  ) {
+    score += 1.5;
   }
 
   // 2. Strong structural syntax symbols
@@ -1290,4 +1315,314 @@ export function cleanText(
     language,
     warnings,
   };
+}
+
+function isClearProseLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length < 12) {
+    return false;
+  }
+  if (/^(?:\s{3,}|\t)/.test(line)) {
+    return false;
+  }
+  if (
+    /^(?:#include|#!|def\s|class\s|if\s|elif\s|else:|for\s|while\s|try:|except\b|finally:|with\s|return\b|import\s|from\s|func\s|fn\s|impl\s|struct\s|enum\s|match\s|const\s|let\s|var\s|function\s|async\s|export\s|package\s|public\s|private\s|protected\s|SELECT\b|FROM\b|WHERE\b|INSERT\b|UPDATE\b|DELETE\b|CREATE\b|npm\s|npx\s|pip\s|git\s|curl\s|docker\s|set\s+-|\$\s|>>>\s|<\/?[a-zA-Z]|\/\/|\/\*|#|\*|\}|\]|\))/.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  if (
+    /[{};=<>[\]`\\]|=>|->|::|\|\||&&|\w+\s*\([^)]*\)/.test(trimmed)
+  ) {
+    return false;
+  }
+  const words = trimmed.split(/\s+/).filter((w) => /[A-Za-z]/.test(w));
+  if (words.length < 4) {
+    return false;
+  }
+  return /[.!?:]$/.test(trimmed);
+}
+
+interface RawSegment {
+  lines: string[];
+  startLine: number;
+  endLine: number;
+  blankLinesBefore: number;
+  proseHint: boolean;
+}
+
+interface ClassifiedSegment extends RawSegment {
+  kind: 'code' | 'prose';
+  language: string;
+}
+
+/**
+ * Segments a selection into independent prose and code blocks (splitting across
+ * blank lines or prose/code transitions), cleaning each code block in its own
+ * language context while leaving surrounding prose untouched.
+ */
+export function cleanMixedText(
+  text: string,
+  options: CleanTextOptions = {},
+): CleanMixedResult {
+  if (!text.trim()) {
+    return {
+      cleaned: text,
+      changes: [],
+      lineDiffs: [],
+      language: 'unknown',
+      warnings: [],
+      blocks: [],
+      codeBlockCount: 0,
+      languages: [],
+    };
+  }
+
+  const lines = text.split(/\r?\n/);
+  const rawSegments: RawSegment[] = [];
+  let blankRun = 0;
+  let trailingBlanks = 0;
+
+  let curLines: string[] = [];
+  let curStart = 1;
+  let curBlanksBefore = 0;
+  let curProseHint = false;
+
+  const flushCurrent = (endLine: number) => {
+    if (curLines.length === 0) {
+      return;
+    }
+    rawSegments.push({
+      lines: curLines,
+      startLine: curStart,
+      endLine,
+      blankLinesBefore: curBlanksBefore,
+      proseHint: curProseHint,
+    });
+    curLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNum = i + 1;
+    if (line.trim() === '') {
+      flushCurrent(lineNum - 1);
+      blankRun++;
+      continue;
+    }
+
+    const proseLine = isClearProseLine(line);
+    if (curLines.length === 0) {
+      curLines = [line];
+      curStart = lineNum;
+      curBlanksBefore = blankRun;
+      curProseHint = proseLine;
+      blankRun = 0;
+      continue;
+    }
+
+    if (proseLine !== curProseHint) {
+      flushCurrent(lineNum - 1);
+      curLines = [line];
+      curStart = lineNum;
+      curBlanksBefore = 0;
+      curProseHint = proseLine;
+    } else {
+      curLines.push(line);
+    }
+  }
+  flushCurrent(lines.length);
+  trailingBlanks = blankRun;
+
+  // Initial segment classification
+  const labeled: Array<
+    RawSegment & { kind: 'code' | 'prose' | 'ambiguous'; language: string }
+  > = rawSegments.map((seg) => {
+    const raw = seg.lines.join('\n');
+    if (seg.proseHint) {
+      return { ...seg, kind: 'prose', language: 'unknown' };
+    }
+    const det = detectCode(raw);
+    const lang = guessLanguage(raw);
+    if (det.isCode || (lang !== 'unknown' && det.confidence >= 0.35)) {
+      return { ...seg, kind: 'code', language: lang };
+    }
+    return { ...seg, kind: 'ambiguous', language: 'unknown' };
+  });
+
+  // Resolve ambiguous short fragments using neighboring context
+  const resolved: ClassifiedSegment[] = [];
+  for (let i = 0; i < labeled.length; i++) {
+    const seg = labeled[i];
+    let kind: 'code' | 'prose' = seg.kind === 'code' ? 'code' : 'prose';
+    let language = seg.language;
+
+    if (seg.kind === 'ambiguous') {
+      const prevResolved = resolved[resolved.length - 1];
+      const nextRaw = labeled[i + 1];
+      const wholeDocCode = detectCode(text).isCode && !labeled.some((s) => s.kind === 'prose');
+      if (wholeDocCode || prevResolved?.kind === 'code' || nextRaw?.kind === 'code') {
+        kind = 'code';
+        language =
+          prevResolved?.kind === 'code'
+            ? prevResolved.language
+            : nextRaw?.kind === 'code'
+              ? nextRaw.language
+              : guessLanguage(text);
+      }
+    }
+
+    const prev = resolved[resolved.length - 1];
+    const shouldMergeCode =
+      prev &&
+      prev.kind === 'code' &&
+      kind === 'code' &&
+      (prev.language === language ||
+        prev.language === 'unknown' ||
+        language === 'unknown');
+    const shouldMergeProse =
+      prev && prev.kind === 'prose' && kind === 'prose';
+
+    if (shouldMergeCode || shouldMergeProse) {
+      const gapLines = Array.from({ length: seg.blankLinesBefore }, () => '');
+      prev.lines = [...prev.lines, ...gapLines, ...seg.lines];
+      prev.endLine = seg.endLine;
+      if (prev.language === 'unknown' && language !== 'unknown') {
+        prev.language = language;
+      }
+    } else {
+      resolved.push({
+        lines: [...seg.lines],
+        startLine: seg.startLine,
+        endLine: seg.endLine,
+        blankLinesBefore: seg.blankLinesBefore,
+        proseHint: seg.proseHint,
+        kind,
+        language,
+      });
+    }
+  }
+
+  const hasCodeSeg = resolved.some((s) => s.kind === 'code');
+  if (!hasCodeSeg && options.forceCode) {
+    const single = cleanText(text, { forceCode: true });
+    return {
+      ...single,
+      blocks: [
+        {
+          kind: 'code',
+          language: single.language,
+          startLine: 1,
+          endLine: lines.length,
+          raw: text,
+          cleaned: single.cleaned,
+          changes: single.changes,
+          lineDiffs: single.lineDiffs,
+          warnings: single.warnings,
+        },
+      ],
+      codeBlockCount: 1,
+      languages: single.language !== 'unknown' ? [single.language] : [],
+    };
+  }
+
+  const blocks: ExtractedBlock[] = [];
+  const allChanges: CodeChange[] = [];
+  const allDiffs: CodeLineDiff[] = [];
+  const allWarnings: string[] = [];
+  const outputParts: string[] = [];
+
+  for (let i = 0; i < resolved.length; i++) {
+    const seg = resolved[i];
+    const raw = seg.lines.join('\n');
+    const prefix =
+      i === 0
+        ? '\n'.repeat(seg.blankLinesBefore)
+        : '\n'.repeat(1 + seg.blankLinesBefore);
+
+    if (seg.kind === 'code') {
+      const res = cleanText(raw, { forceCode: true });
+      const offset = seg.startLine - 1;
+      const changes = res.changes.map((c) => ({ ...c, line: c.line + offset }));
+      const lineDiffs = res.lineDiffs.map((d) => ({ ...d, line: d.line + offset }));
+      const lang =
+        res.language !== 'unknown' ? res.language : seg.language;
+      blocks.push({
+        kind: 'code',
+        language: lang,
+        startLine: seg.startLine,
+        endLine: seg.endLine,
+        raw,
+        cleaned: res.cleaned,
+        changes,
+        lineDiffs,
+        warnings: res.warnings,
+      });
+      allChanges.push(...changes);
+      allDiffs.push(...lineDiffs);
+      allWarnings.push(...res.warnings);
+      outputParts.push(`${prefix}${res.cleaned}`);
+    } else {
+      blocks.push({
+        kind: 'prose',
+        language: 'unknown',
+        startLine: seg.startLine,
+        endLine: seg.endLine,
+        raw,
+        cleaned: raw,
+        changes: [],
+        lineDiffs: [],
+        warnings: [],
+      });
+      outputParts.push(`${prefix}${raw}`);
+    }
+  }
+
+  if (trailingBlanks > 0) {
+    outputParts.push('\n'.repeat(trailingBlanks));
+  }
+
+  const codeBlocks = blocks.filter((b) => b.kind === 'code');
+  const languages: string[] = [];
+  for (const b of codeBlocks) {
+    if (b.language !== 'unknown' && !languages.includes(b.language)) {
+      languages.push(b.language);
+    }
+  }
+
+  return {
+    cleaned: outputParts.join(''),
+    changes: allChanges,
+    lineDiffs: allDiffs,
+    language: languages[0] ?? 'unknown',
+    warnings: allWarnings,
+    blocks,
+    codeBlockCount: codeBlocks.length,
+    languages,
+  };
+}
+
+/**
+ * Formats extracted text for Markdown copy: wraps each code block in its own
+ * fenced block with language tag while leaving prose blocks unfenced.
+ */
+export function formatMixedAsMarkdown(result: CleanMixedResult): string {
+  if (result.blocks.length === 0) {
+    return result.cleaned;
+  }
+  if (result.blocks.length === 1 && result.blocks[0].kind === 'code') {
+    const lang =
+      result.blocks[0].language !== 'unknown' ? result.blocks[0].language : '';
+    return `\`\`\`${lang}\n${result.blocks[0].cleaned}\n\`\`\``;
+  }
+  return result.blocks
+    .map((block) => {
+      if (block.kind === 'code') {
+        const lang = block.language !== 'unknown' ? block.language : '';
+        return `\`\`\`${lang}\n${block.cleaned}\n\`\`\``;
+      }
+      return block.cleaned;
+    })
+    .join('\n\n');
 }

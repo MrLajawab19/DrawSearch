@@ -295,12 +295,15 @@ async function main() {
           ? wordSelection.selectedText(indexedReliable, wordSelection.selectAll(indexedReliable.length), spaceW)
           : '';
 
-      const cls = codeClean.classifyCode(rawText);
-      const cleanedRes =
-        cls.isCode || meta.category === 'mixed'
-          ? codeClean.cleanText(rawText, cls.isCode ? { forceCode: true } : {})
-          : { cleaned: rawText, changes: [], language: 'unknown', warnings: [] };
-      const finalOutput = cls.isCode ? cleanedRes.cleaned : rawText;
+      const mixedRes = codeClean.cleanMixedText(rawText);
+      const hasCode = mixedRes.codeBlockCount > 0;
+      const cls = {
+        isCode: hasCode,
+        language: mixedRes.language,
+        languages: mixedRes.languages,
+        codeBlockCount: mixedRes.codeBlockCount,
+      };
+      const finalOutput = hasCode ? mixedRes.cleaned : rawText;
 
       const elapsedMs = Math.round(performance.now() - t0);
       const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));

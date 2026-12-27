@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   checkBrackets,
   classifyCode,
+  cleanMixedText,
   cleanText,
   computeCodeLineDiffs,
   detectCode,
   fixIndentation,
   fixLookalikes,
   fixSyntaxGlitches,
+  formatMixedAsMarkdown,
   guessLanguage,
   normalizeQuotes,
   stripLineNumbers,
@@ -267,5 +269,73 @@ describe('codeClean: fixSyntaxGlitches & computeCodeLineDiffs', () => {
     );
     const decorator = '@staticmethod\ndef foo():\n    pass';
     expect(cleanText(decorator).cleaned).toBe(decorator);
+  });
+});
+
+describe('codeClean: cleanMixedText & multi-block segmentation', () => {
+  it('extracts prose and two independent code blocks without corrupting prose', () => {
+    const mixed = [
+      'Use this Python helper first:',
+      'def greet(name):',
+      '    print(#"Hi {name}")',
+      'Then run the test suite from your shell:',
+      'npm test && npm run build',
+    ].join('\n');
+
+    const res = cleanMixedText(mixed);
+    expect(res.codeBlockCount).toBe(2);
+    expect(res.languages).toEqual(['python', 'shell']);
+    expect(res.blocks.map((b) => [b.kind, b.language])).toEqual([
+      ['prose', 'unknown'],
+      ['code', 'python'],
+      ['prose', 'unknown'],
+      ['code', 'shell'],
+    ]);
+    expect(res.blocks[0].cleaned).toBe('Use this Python helper first:');
+    expect(res.blocks[1].cleaned).toBe('def greet(name):\n    print(f"Hi {name}")');
+    expect(res.blocks[2].cleaned).toBe('Then run the test suite from your shell:');
+    expect(res.blocks[3].cleaned).toBe('npm test && npm run build');
+    expect(formatMixedAsMarkdown(res)).toBe(
+      [
+        'Use this Python helper first:',
+        '',
+        '```python',
+        'def greet(name):',
+        '    print(f"Hi {name}")',
+        '```',
+        '',
+        'Then run the test suite from your shell:',
+        '',
+        '```shell',
+        'npm test && npm run build',
+        '```',
+      ].join('\n'),
+    );
+  });
+
+  it('keeps homogeneous multi-function Python files with blank lines as 1 code block', () => {
+    const singleFile = [
+      'def first():',
+      '    return 1',
+      '',
+      'def second():',
+      '    return 2',
+    ].join('\n');
+
+    const res = cleanMixedText(singleFile);
+    expect(res.codeBlockCount).toBe(1);
+    expect(res.language).toBe('python');
+    expect(res.cleaned).toBe(singleFile);
+  });
+
+  it('leaves pure prose untouched unless forceCode is requested', () => {
+    const prose = [
+      'Artificial intelligence (AI) models run offline inside the browser.',
+      'In 2026, Al tested version 1.0 of DrawSearch on 10 pages.',
+    ].join('\n');
+
+    const res = cleanMixedText(prose);
+    expect(res.codeBlockCount).toBe(0);
+    expect(res.cleaned).toBe(prose);
   });
 });

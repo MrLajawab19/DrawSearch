@@ -1,7 +1,7 @@
 import {
-  classifyCode,
-  cleanText,
-  type CleanTextResult,
+  cleanMixedText,
+  formatMixedAsMarkdown,
+  type CleanMixedResult,
 } from '../shared/codeClean';
 import {
   buildAiDestinationLink,
@@ -283,7 +283,7 @@ class DrawSearchOverlay {
   private defaultAiDestination: AiDestinationId = DEFAULT_AI_DESTINATION;
 
   private rawOcrText = '';
-  private latestCleanResult: CleanTextResult | null = null;
+  private latestCleanResult: CleanMixedResult | null = null;
   private detectedLanguage = 'unknown';
   private detectedError: DetectErrorResult = {
     isError: false,
@@ -1205,21 +1205,17 @@ class DrawSearchOverlay {
 
     if (!this.isWordTextSyncPaused) {
       if (selected.length > 0) {
-        const classification = classifyCode(selected);
-        this.isCodeDetected = classification.isCode;
-        this.detectedLanguage = classification.language;
-        this.latestCleanResult = classification.isCode
-          ? cleanText(selected, { forceCode: true })
-          : null;
+        const mixed = cleanMixedText(selected);
+        const hasCode = mixed.codeBlockCount > 0;
+        this.isCodeDetected = hasCode;
+        this.detectedLanguage = mixed.language;
+        this.latestCleanResult = hasCode ? mixed : null;
 
         if (this.cleanupToggle) {
-          this.cleanupToggle.checked = classification.isCode;
+          this.cleanupToggle.checked = hasCode;
         }
 
-        this.extractedTextArea.value =
-          classification.isCode && this.latestCleanResult
-            ? this.latestCleanResult.cleaned
-            : selected;
+        this.extractedTextArea.value = hasCode ? mixed.cleaned : selected;
       } else {
         this.isCodeDetected = false;
         this.detectedLanguage = 'unknown';
@@ -1773,7 +1769,13 @@ class DrawSearchOverlay {
     this.codeControlsRow.classList.remove('hidden');
 
     if (this.codeBadgeEl) {
-      if (this.isCodeDetected && this.detectedLanguage !== 'unknown') {
+      const langs = this.latestCleanResult?.languages ?? [];
+      const blockCount = this.latestCleanResult?.codeBlockCount ?? 0;
+      if (this.isCodeDetected && blockCount > 1) {
+        const langSummary = langs.length > 0 ? `: ${langs.join(', ')}` : '';
+        this.codeBadgeEl.textContent = `${blockCount} code blocks${langSummary}`;
+        this.codeBadgeEl.classList.remove('hidden');
+      } else if (this.isCodeDetected && this.detectedLanguage !== 'unknown') {
         this.codeBadgeEl.textContent = `Code detected: ${this.detectedLanguage}`;
         this.codeBadgeEl.classList.remove('hidden');
       } else {
@@ -2558,21 +2560,17 @@ class DrawSearchOverlay {
       }
 
       if (rawText.length > 0) {
-        const classification = classifyCode(rawText);
-        this.isCodeDetected = classification.isCode;
-        this.detectedLanguage = classification.language;
-        this.latestCleanResult = classification.isCode
-          ? cleanText(rawText, { forceCode: true })
-          : null;
+        const mixed = cleanMixedText(rawText);
+        const hasCode = mixed.codeBlockCount > 0;
+        this.isCodeDetected = hasCode;
+        this.detectedLanguage = mixed.language;
+        this.latestCleanResult = hasCode ? mixed : null;
 
         if (this.cleanupToggle) {
-          this.cleanupToggle.checked = classification.isCode;
+          this.cleanupToggle.checked = hasCode;
         }
 
-        this.extractedTextArea.value =
-          classification.isCode && this.latestCleanResult
-            ? this.latestCleanResult.cleaned
-            : rawText;
+        this.extractedTextArea.value = hasCode ? mixed.cleaned : rawText;
 
         this.refreshErrorIndicator();
 
@@ -2652,7 +2650,7 @@ class DrawSearchOverlay {
     }
 
     if (this.cleanupToggle.checked) {
-      this.latestCleanResult = cleanText(this.rawOcrText, { forceCode: true });
+      this.latestCleanResult = cleanMixedText(this.rawOcrText, { forceCode: true });
       if (this.latestCleanResult.language !== 'unknown') {
         this.detectedLanguage = this.latestCleanResult.language;
       }
@@ -2826,11 +2824,21 @@ class DrawSearchOverlay {
       return;
     }
 
-    const fenceLang =
-      this.detectedLanguage && this.detectedLanguage !== 'unknown'
-        ? this.detectedLanguage
-        : '';
-    const markdown = `\`\`\`${fenceLang}\n${text}\n\`\`\``;
+    let markdown: string;
+    if (
+      this.cleanupToggle?.checked &&
+      this.latestCleanResult &&
+      this.latestCleanResult.codeBlockCount > 1 &&
+      text === this.latestCleanResult.cleaned
+    ) {
+      markdown = formatMixedAsMarkdown(this.latestCleanResult);
+    } else {
+      const fenceLang =
+        this.detectedLanguage && this.detectedLanguage !== 'unknown'
+          ? this.detectedLanguage
+          : '';
+      markdown = `\`\`\`${fenceLang}\n${text}\n\`\`\``;
+    }
 
     const copied = await this.writePlainTextToClipboard(markdown);
     if (copied && this.copyMarkdownBtn && this.copyMarkdownBtnText) {
