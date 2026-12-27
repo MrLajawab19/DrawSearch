@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAdaptiveCodeCandidate,
   buildOcrCandidates,
   chooseCodeUpscale,
   chooseUpscale,
@@ -18,6 +19,8 @@ import {
   scoreOcrResult,
   selectHighestLocalContrastChannel,
   shouldAcceptExtraCandidate,
+  shouldPreferAdaptiveCodeCandidate,
+  shouldRunAdaptiveCodePass,
   shouldRunExtraOcrPasses,
   stretchContrast,
   toBackgroundContrastGrayscale,
@@ -434,12 +437,12 @@ describe('imagePrep: code preprocessing, bicubic upscaling & monospace pitch', (
   });
 
   it('chooses up to 4x upscale for tiny code lines in prepareCodeForOcr', () => {
-    expect(chooseCodeUpscale(9)).toBe(4);
-    expect(chooseCodeUpscale(13)).toBe(3);
-    expect(chooseCodeUpscale(20)).toBe(2);
+    expect(chooseCodeUpscale(8)).toBe(4);
+    expect(chooseCodeUpscale(11)).toBe(3);
+    expect(chooseCodeUpscale(16)).toBe(2);
 
     const tinyDark = makeSolidImage(60, 30, 20, 20, 20);
-    drawRect(tinyDark, 8, 10, 40, 9, 220, 220, 220);
+    drawRect(tinyDark, 8, 10, 40, 8, 220, 220, 220);
     const prep = prepareCodeForOcr(tinyDark);
     expect(prep.scale).toBe(4);
     expect(prep.image.width).toBe(240);
@@ -455,5 +458,61 @@ describe('imagePrep: code preprocessing, bicubic upscaling & monospace pitch', (
       { text: 'return', bbox: { x0: 70, x1: 130 } }, // 60 / 6 = 10
     ];
     expect(estimateMonospaceCharWidth(words)).toBe(10);
+  });
+
+  it('triggers adaptive code pass on code cues or weak dark/small crops, not clean light prose', () => {
+    expect(
+      shouldRunAdaptiveCodePass(
+        { isDark: false, estimatedTextHeight: 14 },
+        [
+          { text: 'Ordinary', confidence: 92 },
+          { text: 'prose', confidence: 91 },
+          { text: 'paragraph', confidence: 90 },
+          { text: 'here.', confidence: 90 },
+        ],
+        { goodWordCount: 4, garbageCount: 0, meanConfidence: 90.75 },
+        'Ordinary prose paragraph here.',
+      ),
+    ).toBe(false);
+
+    expect(
+      shouldRunAdaptiveCodePass(
+        { isDark: true, estimatedTextHeight: 12 },
+        [
+          { text: 'fn', confidence: 82 },
+          { text: 'add()', confidence: 84 },
+          { text: '{', confidence: 55 },
+        ],
+        { goodWordCount: 2, garbageCount: 1, meanConfidence: 73.67 },
+        'fn add() {',
+      ),
+    ).toBe(true);
+
+    const cand = buildAdaptiveCodeCandidate(makeSolidImage(40, 20, 30, 30, 30));
+    expect(cand.id).toBe('code-adaptive');
+    expect(cand.psm).toBe(6);
+    expect(cand.preserveInterwordSpaces).toBe(true);
+  });
+
+  it('prefers adaptive code pass when it recovers syntax operators without prose penalty', () => {
+    const pass1 = {
+      words: [
+        { text: 'fn', confidence: 85 },
+        { text: 'find', confidence: 86 },
+      ],
+      text: 'fn find',
+    };
+    const adaptive = {
+      words: [
+        { text: 'fn', confidence: 90 },
+        { text: 'find(x:', confidence: 89 },
+        { text: '&[i32])', confidence: 86 },
+        { text: '->', confidence: 72 },
+        { text: 'Option<i32>', confidence: 90 },
+        { text: '{', confidence: 68 },
+      ],
+      text: 'fn find(x: &[i32]) -> Option<i32> {',
+    };
+    expect(shouldPreferAdaptiveCodeCandidate(pass1, adaptive)).toBe(true);
   });
 });

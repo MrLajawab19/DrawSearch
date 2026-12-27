@@ -156,6 +156,21 @@ describe('codeClean: guessLanguage (FR-COD-4)', () => {
     expect(guessLanguage('SELECT id, name FROM users WHERE active = 1;')).toBe('sql');
     expect(guessLanguage('{\n  "name": "drawsearch",\n  "version": "0.1.0"\n}')).toBe('json');
     expect(guessLanguage('#!/bin/bash\necho "ok"')).toBe('shell');
+    expect(
+      guessLanguage('package main\nimport "fmt"\nfunc add(a int, b int) int {\n  return a + b\n}'),
+    ).toBe('go');
+    expect(
+      guessLanguage('fn find_item(items: &[i32]) -> Option<i32> {\n  None\n}'),
+    ).toBe('rust');
+    expect(
+      guessLanguage('.btn {\n  display: inline-flex;\n  padding: 6px 12px;\n}'),
+    ).toBe('css');
+    expect(
+      guessLanguage('name: build\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test'),
+    ).toBe('yaml');
+    expect(
+      guessLanguage('for num in range(2, 10):\n  if num % 2 == 0:\n    pass'),
+    ).toBe('python');
     expect(guessLanguage('Just some random notes with no syntax.')).toBe('unknown');
   });
 });

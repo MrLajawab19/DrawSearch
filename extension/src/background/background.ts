@@ -825,6 +825,7 @@ chrome.runtime.onMessage.addListener(
             type: 'DRAWSEARCH_OFFSCREEN_OCR',
             cropDataUrl: message.cropDataUrl,
             psm: message.psm,
+            preserveInterwordSpaces: message.preserveInterwordSpaces,
           });
           sendResponse(ocrResponse);
         } catch (err) {

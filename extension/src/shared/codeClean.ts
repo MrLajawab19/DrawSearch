@@ -88,6 +88,7 @@ const CODE_KEYWORDS = new Set([
   'static',
   'void',
   'println',
+  'Println',
   'printf',
   'sizeof',
   'struct',
@@ -99,6 +100,13 @@ const CODE_KEYWORDS = new Set([
   'throw',
   'catch',
   'try',
+  'func',
+  'package',
+  'fn',
+  'impl',
+  'match',
+  'mut',
+  'nullptr',
   'SELECT',
   'FROM',
   'WHERE',
@@ -144,8 +152,34 @@ export function detectCode(text: string): DetectCodeResult {
   if (/\w+\s*\([^)\n]*\)\s*[{:;]?/m.test(fullText)) {
     score += 1.5;
   }
-  if (/^\s*#include\b|^\s*<\/?[a-zA-Z][\w-]*(\s|>)/m.test(fullText)) {
+  if (/^\s*#include\b|^\s*<\/?[a-zA-Z][\w-]*(\s|>)|^\s*#!/m.test(fullText)) {
     score += 2.5;
+  }
+  // Python block headers (for/if/elif/while/def/class ending in colon) or assignments
+  if (
+    /^\s*(?:for\s+\w+\s+in\b|(?:if|elif|while)\s+.+(?:==|!=|<=|>=|<|>|%|\bin\b)|def\s+\w+|class\s+\w+|else|try|finally)\b.*:\s*$/m.test(
+      fullText,
+    )
+  ) {
+    score += 2.5;
+  }
+  // YAML / structured key-value lines (2+ lines with colon key + nested indent or list item)
+  const yamlKeyLines = lines.filter((l) =>
+    /^\s*(?:-\s+)?[a-zA-Z0-9_.-]+\s*:(?:\s+\S.*|\s*$)/.test(l),
+  ).length;
+  if (
+    yamlKeyLines >= 2 &&
+    lines.some((l) => /^\s{2,}(?:-\s+)?[a-zA-Z0-9_.-]+\s*:/.test(l))
+  ) {
+    score += 2.5;
+  }
+  // Variable/field assignment patterns (= value, := value, "key": value)
+  if (
+    /^\s*(?:[a-zA-Z_]\w*\s*(?::?=)\s*(?:\[|\{|\d|["'])|["'\u201C\u201D][^"'\u201C\u201D]+["'\u201C\u201D]\s*:)/m.test(
+      fullText,
+    )
+  ) {
+    score += 2.0;
   }
 
   // 3. Programming keywords at token boundaries
@@ -740,7 +774,7 @@ export function guessLanguage(text: string): string {
     return 'unknown';
   }
 
-  // JSON
+  // JSON (complete or partial multi-line "key": value block)
   if (
     (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
     (trimmed.startsWith('[') && trimmed.endsWith(']'))
@@ -749,23 +783,48 @@ export function guessLanguage(text: string): string {
       JSON.parse(trimmed);
       return 'json';
     } catch {
-      if (/^\s*[{[]\s*\n?\s*"[^"]+"\s*:/.test(trimmed)) {
+      if (/^\s*[{[]\s*\n?\s*["\u201C\u201D][^"\u201C\u201D]+["\u201C\u201D]\s*:/.test(trimmed)) {
         return 'json';
       }
     }
+  }
+  const jsonKeyValueLines = trimmed
+    .split(/\r?\n/)
+    .filter((l) =>
+      /^\s*["\u201C\u201D][^"\u201C\u201D]+["\u201C\u201D]\s*:\s*\S+/.test(l),
+    ).length;
+  if (jsonKeyValueLines >= 2) {
+    return 'json';
   }
 
   // HTML
   if (
     /<!DOCTYPE\s+html/i.test(trimmed) ||
-    /<(html|div|span|body|head|script|style|button|input)\b[^>]*>/i.test(trimmed)
+    /<(html|div|span|body|head|script|style|button|input|h[1-6]|section|article|main)\b[^>]*>/i.test(
+      trimmed,
+    )
   ) {
     return 'html';
   }
 
+  // CSS
+  if (
+    !/\b(function|const|let|var|def|func|fn|class|import|export)\b/.test(trimmed) &&
+    ((/[.#]?[a-zA-Z_-][\w-]*\s*\{[^}]*[\w-]+\s*:\s*[^;{}]+;/s.test(trimmed)) ||
+      (trimmed
+        .split(/\r?\n/)
+        .filter((l) =>
+          /^\s*(?:display|padding|margin|border|border-radius|color|background(?:-color)?|font-(?:size|family|weight)|width|height|flex|grid|position|align-items|justify-content)\s*:\s*[^;]+;\s*$/i.test(
+            l,
+          ),
+        ).length >= 2))
+  ) {
+    return 'css';
+  }
+
   // SQL
   if (
-    /\b(SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b/i.test(
+    /\b(SELECT\s+.+\s+(?:FROM\b|$)|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b/is.test(
       trimmed,
     )
   ) {
@@ -782,7 +841,10 @@ export function guessLanguage(text: string): string {
   if (/\b(std::\w+|cout\s*<<)\b/.test(trimmed)) {
     return 'cpp';
   }
-  if (/\bprintf\s*\(/.test(trimmed) && /\bint\s+main\s*\(/.test(trimmed)) {
+  if (
+    /\bprintf\s*\(/.test(trimmed) &&
+    (/\bint\s+main\s*\(/.test(trimmed) || /\bstruct\s+\w+/.test(trimmed))
+  ) {
     return 'c';
   }
 
@@ -796,6 +858,30 @@ export function guessLanguage(text: string): string {
     return 'java';
   }
 
+  // Rust
+  if (
+    /\bfn\s+\w+\s*\([^)]*\)\s*(?:->|\{)/.test(trimmed) ||
+    /\blet\s+mut\s+\w+/.test(trimmed) ||
+    /\b(?:println!|eprintln!|vec!|macro_rules!|Option<|Result<|Some\(|None\b)\b/.test(
+      trimmed,
+    ) &&
+      (/\b(?:match|impl|trait|pub\s+fn|fn)\b/.test(trimmed) || /=>/.test(trimmed))
+  ) {
+    return 'rust';
+  }
+
+  // Go
+  if (
+    (/\bpackage\s+\w+/.test(trimmed) &&
+      (/\bfunc\s+/.test(trimmed) || /\bfmt\.Print/.test(trimmed) || /:=/m.test(trimmed))) ||
+    (/\bfunc\s+(?:\([^)]+\)\s*)?\w+\s*\([^)]*\)\s*(?:\([^)]*\)|[a-zA-Z0-9_*[\]]+)?\s*\{?/.test(
+      trimmed,
+    ) &&
+      (/\bfmt\./.test(trimmed) || /:=/m.test(trimmed) || /\bpackage\s+\w+/.test(trimmed)))
+  ) {
+    return 'go';
+  }
+
   // Python
   if (
     /\bdef\s+\w+\s*\([^)]*\)\s*:/.test(trimmed) ||
@@ -803,7 +889,10 @@ export function guessLanguage(text: string): string {
     /\bexcept\b.*:/.test(trimmed) ||
     /^\s*from\s+[\w.]+\s+import\s+/m.test(trimmed) ||
     /\bself\.\w+/.test(trimmed) ||
-    /\bprint\s*\(/.test(trimmed)
+    /\bprint\s*\(/.test(trimmed) ||
+    /^\s*(?:for\s+\w+\s+in\s+.+|(?:if|while)\s+.+(?:==|!=|<=|>=|<|>|%)\s*.*):\s*$/m.test(
+      trimmed,
+    )
   ) {
     if (!/;\s*$/m.test(trimmed) && !/\bfunction\s+\w+\s*\(/.test(trimmed)) {
       return 'python';
@@ -814,14 +903,17 @@ export function guessLanguage(text: string): string {
   if (
     /\binterface\s+\w+\s*\{/.test(trimmed) ||
     /:\s*(?:string|number|boolean|unknown|never|void)\b/.test(trimmed) ||
-    /\btype\s+\w+\s*=/.test(trimmed)
+    /\btype\s+\w+\s*=/.test(trimmed) ||
+    /\b(?:Record|Promise|Array|Partial|Readonly)<[^>]+>/.test(trimmed)
   ) {
     return 'typescript';
   }
   if (
     /\b(const|let|var)\s+\w+\s*=/.test(trimmed) ||
-    /\bfunction\s+\w+\s*\(/.test(trimmed) ||
-    /(?:\([^)\n]*\)|[a-z_$][\w$]*)\s*(?<![=<>!])=>\s*(?:\{|\(|[a-z0-9_$"'`])/.test(trimmed) ||
+    /\b(?:async\s+)?function\s+\w+\s*\(/.test(trimmed) ||
+    /(?:\([^)\n]*\)|[a-z_$][\w$]*)\s*(?<![=<>!])=>\s*(?:\{|\(|[a-z0-9_$"'`])/.test(
+      trimmed,
+    ) ||
     /\bconsole\.log\s*\(/.test(trimmed) ||
     /\bimport\s+.*\s+from\s+['"]/.test(trimmed)
   ) {
@@ -830,11 +922,30 @@ export function guessLanguage(text: string): string {
 
   // Shell / Bash
   if (
-    /^#!\/bin\/(?:ba)?sh\b/.test(trimmed) ||
+    /^#!\/(?:usr\/bin\/env\s+(?:ba)?sh|bin\/(?:ba)?sh)\b/i.test(trimmed) ||
     /^\s*(?:PS\s+[A-Za-z]:[^>]*>|\$)\s+/m.test(trimmed) ||
-    /^\s*(?:npm|npx|pip|git|curl|docker|sudo|echo|export)\s+/m.test(trimmed)
+    /^\s*(?:npm|npx|pip|git|curl|docker|sudo|echo|export|set\s+-[euox]+)\s+/m.test(
+      trimmed,
+    ) ||
+    (/^\s*if\s+\[/m.test(trimmed) && /\bfi\b/.test(trimmed))
   ) {
     return 'shell';
+  }
+
+  // YAML (multi-line unbraced key: value / list items without sentence periods)
+  const trimmedLines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const yamlPairs = trimmedLines.filter((l) =>
+    /^\s*(?:-\s+)?[a-zA-Z0-9_.-]+\s*:(?:\s+[^;{}]+|\s*$)/.test(l),
+  );
+  const hasNestedYaml = trimmedLines.some((l) =>
+    /^\s{2,}(?:-\s+)?[a-zA-Z0-9_.-]+\s*:/.test(l),
+  );
+  if (
+    !/[{};]/.test(trimmed) &&
+    yamlPairs.length >= 2 &&
+    (hasNestedYaml || trimmedLines.some((l) => /^\s*-\s+\w+/.test(l)))
+  ) {
+    return 'yaml';
   }
 
   return 'unknown';

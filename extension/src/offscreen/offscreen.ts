@@ -7,7 +7,7 @@ let isOcrAvailable = false;
 let initFailedPermanently = false;
 let initErrorReason: string | null = null;
 let initPromise: Promise<boolean> | null = null;
-let currentWorkerPsm: 3 | 11 = 3;
+let currentWorkerParamKey = '3:0';
 
 const DEFAULT_USER_DEFINED_DPI = '300';
 
@@ -81,7 +81,7 @@ async function ensureOcrWorker(): Promise<boolean> {
     // Attempt 1
     try {
       ocrWorker = await attemptCreateWorker();
-      currentWorkerPsm = 3;
+      currentWorkerParamKey = '3:0';
       isOcrAvailable = true;
       initFailedPermanently = false;
       initErrorReason = null;
@@ -107,7 +107,7 @@ async function ensureOcrWorker(): Promise<boolean> {
     // Attempt 2 (retry once)
     try {
       ocrWorker = await attemptCreateWorker();
-      currentWorkerPsm = 3;
+      currentWorkerParamKey = '3:0';
       isOcrAvailable = true;
       initFailedPermanently = false;
       initErrorReason = null;
@@ -142,7 +142,8 @@ async function ensureOcrWorker(): Promise<boolean> {
 
 async function runOcr(
   cropDataUrl: string,
-  psm: 3 | 11 = 3,
+  psm: 3 | 6 | 11 = 3,
+  preserveInterwordSpaces = false,
 ): Promise<OcrMessageResponse> {
   const ready = await ensureOcrWorker();
   if (!ready || !ocrWorker) {
@@ -155,17 +156,26 @@ async function runOcr(
 
   const start = performance.now();
   try {
-    if (psm !== currentWorkerPsm) {
+    const paramKey = `${psm}:${preserveInterwordSpaces ? '1' : '0'}`;
+    if (paramKey !== currentWorkerParamKey) {
       await ocrWorker.setParameters({
-        tessedit_pageseg_mode: psm === 11 ? PSM.SPARSE_TEXT : PSM.AUTO,
+        tessedit_pageseg_mode:
+          psm === 11
+            ? PSM.SPARSE_TEXT
+            : psm === 6
+              ? PSM.SINGLE_BLOCK
+              : PSM.AUTO,
         user_defined_dpi: DEFAULT_USER_DEFINED_DPI,
+        preserve_interword_spaces: preserveInterwordSpaces ? '1' : '0',
       });
-      currentWorkerPsm = psm;
+      currentWorkerParamKey = paramKey;
     }
 
     const result = await ocrWorker.recognize(cropDataUrl);
     const durationMs = Math.round(performance.now() - start);
-    console.debug(`[DrawSearch] OCR (PSM ${psm}) completed in ${durationMs}ms`);
+    console.debug(
+      `[DrawSearch] OCR (PSM ${psm}, keepSpaces=${preserveInterwordSpaces}) completed in ${durationMs}ms`,
+    );
 
     const words: OcrWord[] = (result.data.words || []).map((w) => ({
       text: w.text,
@@ -205,7 +215,11 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'DRAWSEARCH_OFFSCREEN_OCR') {
-      void runOcr(message.cropDataUrl, message.psm ?? 3).then(sendResponse);
+      void runOcr(
+        message.cropDataUrl,
+        message.psm ?? 3,
+        Boolean(message.preserveInterwordSpaces),
+      ).then(sendResponse);
       return true;
     }
 

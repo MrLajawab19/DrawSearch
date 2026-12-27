@@ -183,29 +183,65 @@ async function main() {
         state,
         pass1Cand.image,
         pass1Cand.psm,
-        pass1Cand.tesseractParams ?? {},
+        {
+          preserve_interword_spaces: pass1Cand.preserveInterwordSpaces ? '1' : '0',
+        },
       );
 
       let bestCand = pass1Cand;
       let bestResp = resp1;
       let bestScore = imagePrep.scoreOcrResult(resp1.words);
 
-      const gate = { totalWordCount: resp1.words.length, scoreResult: bestScore };
-      const shouldRunExtra =
-        (typeof imagePrep.shouldRunAdaptiveCodePass === 'function' &&
-          imagePrep.shouldRunAdaptiveCodePass(rawCrop, resp1.words, bestScore)) ||
-        (selectionStyle.ENABLE_EXTRA_OCR_PASSES && imagePrep.shouldRunExtraOcrPasses(bestScore));
+      const mapScaled = (words, scale) =>
+        words.map((w) => ({
+          text: w.text,
+          confidence: w.confidence,
+          bbox: {
+            x0: w.bbox.x0 / scale,
+            y0: w.bbox.y0 / scale,
+            x1: w.bbox.x1 / scale,
+            y1: w.bbox.y1 / scale,
+          },
+        }));
+      const buildPreview = (words, scale) => {
+        const scaled = mapScaled(words, scale);
+        const ordered = wordSelection.orderWordsInReadingOrder(scaled);
+        return ordered.length > 0
+          ? wordSelection.selectedText(
+              ordered,
+              wordSelection.selectAll(ordered.length),
+              computeCandidateCharWidth(scaled),
+            )
+          : '';
+      };
 
-      if (shouldRunExtra) {
+      const pass1Preview = buildPreview(resp1.words, pass1Cand.scale);
+      if (
+        typeof imagePrep.shouldRunAdaptiveCodePass === 'function' &&
+        imagePrep.shouldRunAdaptiveCodePass(pass1Cand, resp1.words, bestScore, pass1Preview)
+      ) {
+        const codeCand = imagePrep.buildAdaptiveCodeCandidate(rawCrop);
+        const codeResp = await recognizeCandidate(worker, state, codeCand.image, codeCand.psm, {
+          preserve_interword_spaces: codeCand.preserveInterwordSpaces ? '1' : '0',
+        });
+        const codePreview = buildPreview(codeResp.words, codeCand.scale);
+        if (
+          imagePrep.shouldPreferAdaptiveCodeCandidate(
+            { words: resp1.words, text: pass1Preview },
+            { words: codeResp.words, text: codePreview },
+          )
+        ) {
+          bestCand = codeCand;
+          bestResp = codeResp;
+          bestScore = imagePrep.scoreOcrResult(codeResp.words, { isCode: true });
+        }
+      } else if (selectionStyle.ENABLE_EXTRA_OCR_PASSES && imagePrep.shouldRunExtraOcrPasses(bestScore)) {
+        const gate = { totalWordCount: resp1.words.length, scoreResult: bestScore };
         for (let i = 1; i < candidates.length; i++) {
           const cand = candidates[i];
-          const resp = await recognizeCandidate(
-            worker,
-            state,
-            cand.image,
-            cand.psm,
-            cand.tesseractParams ?? {},
-          );
+          const resp = await recognizeCandidate(worker, state, cand.image, cand.psm, {
+            preserve_interword_spaces: cand.preserveInterwordSpaces ? '1' : '0',
+          });
           const sc = imagePrep.scoreOcrResult(resp.words);
           if (imagePrep.shouldAcceptExtraCandidate(gate, { totalWordCount: resp.words.length, scoreResult: sc }) && sc.score > bestScore.score) {
             bestCand = cand;

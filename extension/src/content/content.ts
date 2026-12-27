@@ -134,6 +134,7 @@ import {
   type WordSelectionRange,
 } from '../shared/wordSelection';
 import {
+  buildAdaptiveCodeCandidate,
   buildOcrCandidates,
   computeMeanWordConfidence,
   estimateMonospaceCharWidth,
@@ -141,6 +142,8 @@ import {
   isLowConfidenceOcrResult,
   scoreOcrResult,
   shouldAcceptExtraCandidate,
+  shouldPreferAdaptiveCodeCandidate,
+  shouldRunAdaptiveCodePass,
   shouldRunExtraOcrPasses,
   type OcrCandidate,
   type OcrScoreResult,
@@ -2129,7 +2132,32 @@ class DrawSearchOverlay {
           type: 'DRAWSEARCH_OCR_REQUEST',
           cropDataUrl,
           psm: cand.psm,
+          preserveInterwordSpaces: cand.preserveInterwordSpaces,
         });
+      };
+
+      const buildCandidatePreviewText = (
+        words: OcrWord[],
+        scale: number,
+      ): string => {
+        const scaledWords: OcrWord[] = words.map((w) => ({
+          text: w.text,
+          confidence: w.confidence,
+          bbox: {
+            x0: w.bbox.x0 / scale,
+            y0: w.bbox.y0 / scale,
+            x1: w.bbox.x1 / scale,
+            y1: w.bbox.y1 / scale,
+          },
+        }));
+        const ordered = orderWordsInReadingOrder(scaledWords);
+        return ordered.length > 0
+          ? selectedText(
+              ordered,
+              selectAll(ordered.length),
+              estimateMonospaceCharWidth(scaledWords),
+            )
+          : '';
       };
 
       let bestCandidate: OcrCandidate | null = null;
@@ -2149,8 +2177,10 @@ class DrawSearchOverlay {
       }
 
       let needExtra = false;
+      let pass1PreviewText = '';
       if (resp1 && resp1.ok) {
         const s1 = scoreOcrResult(resp1.words);
+        pass1PreviewText = buildCandidatePreviewText(resp1.words, pass1Cand.scale);
         console.debug('[DrawSearch][ocr] pass 1:', {
           id: pass1Cand.id,
           psm: pass1Cand.psm,
@@ -2169,6 +2199,52 @@ class DrawSearchOverlay {
         bestScore = s1;
         pass1Gate = { totalWordCount: resp1.words.length, scoreResult: s1 };
         needExtra = ENABLE_EXTRA_OCR_PASSES && shouldRunExtraOcrPasses(s1);
+
+        if (
+          shouldRunAdaptiveCodePass(
+            pass1Cand,
+            resp1.words,
+            s1,
+            pass1PreviewText,
+          ) &&
+          performance.now() - ocrStartMs < OCR_TIME_BUDGET_MS
+        ) {
+          const codeCand = buildAdaptiveCodeCandidate(rawCrop);
+          const codeResp = await sendCandidate(codeCand);
+          if (
+            sessionId !== this.activeOcrSessionId ||
+            !this.selectionState.active ||
+            this.panelMode !== 'text'
+          ) {
+            return;
+          }
+          if (codeResp && codeResp.ok) {
+            const codePreviewText = buildCandidatePreviewText(
+              codeResp.words,
+              codeCand.scale,
+            );
+            const preferCode = shouldPreferAdaptiveCodeCandidate(
+              { words: resp1.words, text: pass1PreviewText },
+              { words: codeResp.words, text: codePreviewText },
+            );
+            const codeScore = scoreOcrResult(codeResp.words, { isCode: true });
+            console.debug('[DrawSearch][ocr] adaptive code pass:', {
+              id: codeCand.id,
+              psm: codeCand.psm,
+              scale: codeCand.scale,
+              words: codeResp.words.length,
+              codeScore: codeScore.score,
+              meanConf: codeScore.meanConfidence,
+              accepted: preferCode,
+              durationMs: codeResp.durationMs,
+            });
+            if (preferCode) {
+              bestCandidate = codeCand;
+              bestResponse = codeResp;
+              bestScore = codeScore;
+            }
+          }
+        }
       } else {
         lastFailure = resp1 ?? null;
         needExtra = ENABLE_EXTRA_OCR_PASSES && !resp1?.initFailed;

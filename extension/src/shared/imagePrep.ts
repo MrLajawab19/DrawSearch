@@ -3,7 +3,7 @@
  * Works cleanly in both browser extension contexts and Node evaluation scripts.
  */
 
-import { classifyCode } from './codeClean';
+import { classifyCode, detectCode, guessLanguage } from './codeClean';
 
 export interface RgbaImage {
   data: Uint8ClampedArray;
@@ -259,7 +259,7 @@ export function chooseUpscale(
  */
 export function chooseCodeUpscale(
   estimatedTextHeightPx: number,
-  targetHeightPx = 38,
+  targetHeightPx = 32,
 ): 1 | 2 | 3 | 4 {
   if (estimatedTextHeightPx <= 0 || !Number.isFinite(estimatedTextHeightPx)) {
     return 1;
@@ -682,15 +682,20 @@ export function selectHighestLocalContrastChannel(
   };
 }
 
-export type OcrCandidateId = 'gray' | 'gray-inverted' | 'best-channel';
+export type OcrCandidateId =
+  | 'gray'
+  | 'gray-inverted'
+  | 'best-channel'
+  | 'code-adaptive';
 
 export interface OcrCandidate {
   id: OcrCandidateId;
-  psm: 3 | 11;
+  psm: 3 | 6 | 11;
+  preserveInterwordSpaces?: boolean;
   image: RgbaImage;
   steps: string[];
   estimatedTextHeight: number;
-  scale: 1 | 2 | 3;
+  scale: 1 | 2 | 3 | 4;
   isDark: boolean;
 }
 
@@ -763,6 +768,97 @@ export function buildOcrCandidates(image: RgbaImage): OcrCandidate[] {
 }
 
 /**
+ * Builds the adaptive code-specific OCR candidate:
+ * background-relative contrast, up to 4x Catmull-Rom bicubic upscaling,
+ * PSM 6 (uniform text block), and preserved inter-word spacing.
+ */
+export function buildAdaptiveCodeCandidate(image: RgbaImage): OcrCandidate {
+  const prep = prepareCodeForOcr(image);
+  return {
+    id: 'code-adaptive',
+    psm: 6,
+    preserveInterwordSpaces: true,
+    ...prep,
+  };
+}
+
+const CODE_SIGNAL_RE =
+  /[{}[\];]|=>|->|::|:=|\b(?:def|func|fn|import|export|const|let|var|return|printf|println|Println|SELECT|match|async)\b/;
+
+/**
+ * Triggers the adaptive code-specific OCR pass only when pass 1 shows
+ * code cues OR small/dark-theme uncertainty (avoiding overhead on clean prose).
+ */
+export function shouldRunAdaptiveCodePass(
+  pass1Meta: Pick<OcrCandidate, 'isDark' | 'estimatedTextHeight'>,
+  pass1Words: OcrScoredWord[],
+  pass1Score: Pick<OcrScoreResult, 'goodWordCount' | 'garbageCount' | 'meanConfidence'>,
+  pass1Text?: string,
+): boolean {
+  const joined = pass1Text ?? pass1Words.map((w) => w.text).join(' ');
+  if (
+    detectCode(joined).confidence >= 0.22 ||
+    guessLanguage(joined) !== 'unknown' ||
+    CODE_SIGNAL_RE.test(joined)
+  ) {
+    return true;
+  }
+
+  if (
+    (pass1Meta.isDark || pass1Meta.estimatedTextHeight <= 15) &&
+    (pass1Score.meanConfidence < 82 || pass1Score.garbageCount >= 1 || pass1Words.length < 4)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Compares pass 1 vs. adaptive-code candidate using code-aware scoring when
+ * either candidate contains code cues, returning true if adaptive should win.
+ */
+export function shouldPreferAdaptiveCodeCandidate(
+  pass1: { words: OcrScoredWord[]; text?: string },
+  adaptive: { words: OcrScoredWord[]; text?: string },
+): boolean {
+  if (adaptive.words.length === 0) {
+    return false;
+  }
+  const pass1Text = pass1.text ?? pass1.words.map((w) => w.text).join(' ');
+  const adaptText = adaptive.text ?? adaptive.words.map((w) => w.text).join(' ');
+  const isCodeContext =
+    classifyCode(adaptText).isCode ||
+    classifyCode(pass1Text).isCode ||
+    CODE_SIGNAL_RE.test(adaptText) ||
+    CODE_SIGNAL_RE.test(pass1Text);
+
+  const p1Score = scoreOcrResult(pass1.words, { isCode: isCodeContext });
+  const adScore = scoreOcrResult(adaptive.words, { isCode: isCodeContext });
+
+  const adNoiseRatio =
+    adaptive.words.length > 0
+      ? adScore.garbageCount / adaptive.words.length
+      : 1;
+  if (adNoiseRatio >= 0.25) {
+    return false;
+  }
+
+  if (adScore.score > p1Score.score) {
+    return true;
+  }
+  // Tie-break when both have equal token score: prefer candidate that detected a valid language
+  if (
+    adScore.score === p1Score.score &&
+    classifyCode(adaptText).isCode &&
+    !classifyCode(pass1Text).isCode
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Triggers extra OCR candidates only when pass 1 is clearly weak:
  * fewer than 2 good words OR mean confidence below 50.
  */
@@ -830,7 +926,8 @@ export interface OcrScoreResult {
   meanConfidence: number;
 }
 
-const CODE_WHITELIST_OPERATOR_CHAR_RE = /^[=!<>+\-*/%:;,.()[\]{}&|^~@#"'`$]$/;
+const CODE_WHITELIST_OPERATOR_CHAR_RE =
+  /^[=!<>+\-*/%:;,.()[\]{}&|^~@#"'`$\u2018\u2019\u201C\u201D]$/;
 
 function hasUnprintableChar(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -898,10 +995,14 @@ export function isGarbageOcrToken(rawText: string): boolean {
 }
 
 /**
- * Scores an OCR pass by rewarding confident readable words (confidence >= 60)
- * and penalizing garbage tokens, rather than trusting raw mean confidence alone.
+ * Scores an OCR pass by rewarding confident readable tokens and penalizing
+ * garbage tokens. In `isCode` mode, whitelisted code operators/punctuation at
+ * >= 30 confidence count as valid code tokens rather than garbage.
  */
-export function scoreOcrResult(words: OcrScoredWord[]): OcrScoreResult {
+export function scoreOcrResult(
+  words: OcrScoredWord[],
+  options: { isCode?: boolean } = {},
+): OcrScoreResult {
   if (words.length === 0) {
     return {
       score: 0,
@@ -911,9 +1012,34 @@ export function scoreOcrResult(words: OcrScoredWord[]): OcrScoreResult {
     };
   }
 
+  const isCode = Boolean(options.isCode);
   let goodWordCount = 0;
   let garbageCount = 0;
   for (const w of words) {
+    const compact = w.text.trim().replace(/\s+/g, '');
+    if (isCode) {
+      if (!compact || hasUnprintableChar(compact)) {
+        garbageCount += 1;
+        continue;
+      }
+      const chars = Array.from(compact);
+      const alnum = compact.match(/[\p{L}\p{N}]/gu) ?? [];
+      if (alnum.length === 0) {
+        if (w.confidence >= 30 && chars.every((ch) => CODE_WHITELIST_OPERATOR_CHAR_RE.test(ch))) {
+          goodWordCount += 1;
+        } else {
+          garbageCount += 1;
+        }
+      } else if (chars.length >= 2 && w.confidence >= 0) {
+        goodWordCount += 1;
+      } else if (w.confidence >= 40) {
+        goodWordCount += 1;
+      } else {
+        garbageCount += 1;
+      }
+      continue;
+    }
+
     if (isGarbageOcrToken(w.text)) {
       garbageCount += 1;
     } else if (w.confidence >= 60) {
@@ -996,19 +1122,25 @@ export function filterReliableOcrWordsWithReport<T extends OcrScoredWord>(
         continue;
       }
 
-      if (w.confidence < 30) {
-        removed.push({
-          text: w.text,
-          confidence: w.confidence,
-          rule: 'code-low-confidence-lt30',
-        });
-        continue;
-      }
-
       const chars = Array.from(compact);
       const alnum = compact.match(/[\p{L}\p{N}]/gu) ?? [];
 
+      // Keep multi-character tokens containing letters/digits in confirmed code
+      // even when Tesseract assigns low word confidence (e.g. "name":, 0;, pull_request]).
+      if (alnum.length >= 1 && chars.length >= 2) {
+        kept.push(w);
+        continue;
+      }
+
       if (alnum.length === 0) {
+        if (w.confidence < 30) {
+          removed.push({
+            text: w.text,
+            confidence: w.confidence,
+            rule: 'code-low-confidence-lt30',
+          });
+          continue;
+        }
         const allWhitelistedOps = chars.every((ch) =>
           CODE_WHITELIST_OPERATOR_CHAR_RE.test(ch),
         );
