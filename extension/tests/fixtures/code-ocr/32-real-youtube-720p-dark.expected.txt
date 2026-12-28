@@ -1,0 +1,7 @@
+func sumEven(nums []int) int {
+    total := 0
+    for _, n := range nums {
+        if n % 2 == 0 { total += n }
+    }
+    return total
+}

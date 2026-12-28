@@ -1,0 +1,4 @@
+const rows = data.filter((x) => x.ok);
+if (rows.length === 0) {
+  console.log("empty");
+}

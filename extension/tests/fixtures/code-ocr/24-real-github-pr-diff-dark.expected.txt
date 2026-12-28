@@ -1,0 +1,4 @@
+ListItem: typeof import('./components/ListItem.vue')['default']
+NonProjectOption: typeof import('./components/NonProjectOption.vue')['default']
+OldDocument: typeof import('./components/OldDocument.vue')['default']
+RouterLink: typeof import('vue-router')['RouterLink']

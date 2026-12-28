@@ -176,8 +176,10 @@ async function main() {
       };
 
       const t0 = performance.now();
-      const candidates = imagePrep.buildOcrCandidates(rawCrop).slice(0, 3);
-      const pass1Cand = candidates[0];
+      const pass1Cand =
+        typeof imagePrep.buildPrimaryOcrCandidate === 'function'
+          ? imagePrep.buildPrimaryOcrCandidate(rawCrop)
+          : imagePrep.buildOcrCandidates(rawCrop)[0];
       const resp1 = await recognizeCandidate(
         worker,
         state,
@@ -237,6 +239,7 @@ async function main() {
         }
       } else if (selectionStyle.ENABLE_EXTRA_OCR_PASSES && imagePrep.shouldRunExtraOcrPasses(bestScore)) {
         const gate = { totalWordCount: resp1.words.length, scoreResult: bestScore };
+        const candidates = imagePrep.buildOcrCandidates(rawCrop).slice(0, 3);
         for (let i = 1; i < candidates.length; i++) {
           const cand = candidates[i];
           const resp = await recognizeCandidate(worker, state, cand.image, cand.psm, {

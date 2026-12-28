@@ -1,0 +1,5 @@
+def parse_ports(raw: str) -> list[int]:
+    items = [p.strip() for p in raw.split(",")]
+    return [int(x) for x in items if x != ""]
+if len(parse_ports("80, 443")) == 2:
+    print("ready")

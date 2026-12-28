@@ -1,0 +1,6 @@
+Configure the service target URL and retry budget in YAML:
+service: drawsearch-ocr
+retries: 2
+timeout_ms: 1500
+Then verify the extension bundle checksums from the shell:
+npm run check:ocr-assets && npm test

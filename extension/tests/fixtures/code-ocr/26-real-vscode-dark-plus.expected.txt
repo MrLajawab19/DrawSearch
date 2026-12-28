@@ -1,0 +1,7 @@
+export async function retryFetch(url: string, tries = 3): Promise<Response> {
+  for (let i = 0; i < tries; i++) {
+    const res = await fetch(url);
+    if (res.ok || res.status < 500) return res;
+  }
+  throw new Error("Request failed");
+}

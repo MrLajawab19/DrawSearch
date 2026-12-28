@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildAdaptiveCodeCandidate,
   buildOcrCandidates,
+  buildPrimaryOcrCandidate,
   chooseCodeUpscale,
   chooseUpscale,
   computeMeanWordConfidence,
@@ -514,5 +515,39 @@ describe('imagePrep: code preprocessing, bicubic upscaling & monospace pitch', (
       text: 'fn find(x: &[i32]) -> Option<i32> {',
     };
     expect(shouldPreferAdaptiveCodeCandidate(pass1, adaptive)).toBe(true);
+  });
+
+  it('keeps underscore tokens (_) in code mode and skips adaptive pass on crisp light reads', () => {
+    const rustWords = [
+      { text: 'match', confidence: 93 },
+      { text: 'items.first()', confidence: 92 },
+      { text: '{', confidence: 91 },
+      { text: '_', confidence: 90 },
+      { text: '=>', confidence: 96 },
+      { text: 'None,', confidence: 95 },
+      { text: '}', confidence: 92 },
+    ];
+    const filtered = filterReliableOcrWordsWithReport(rustWords, {
+      unfilteredText: 'match items.first() { _ => None, }',
+    });
+    expect(filtered.removed).toEqual([]);
+    expect(filtered.kept.map((w) => w.text)).toContain('_');
+
+    const img = makeSolidImage(60, 24, 255, 255, 255);
+    expect(buildPrimaryOcrCandidate(img).id).toBe('gray');
+
+    expect(
+      shouldRunAdaptiveCodePass(
+        { isDark: false, estimatedTextHeight: 13 },
+        [
+          { text: 'const', confidence: 95 },
+          { text: 'x', confidence: 94 },
+          { text: '=', confidence: 93 },
+          { text: '1;', confidence: 94 },
+        ],
+        { goodWordCount: 4, garbageCount: 0, meanConfidence: 94 },
+        'const x = 1;',
+      ),
+    ).toBe(false);
   });
 });

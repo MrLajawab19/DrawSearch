@@ -1,0 +1,7 @@
+{
+  "name": "@sindresorhus/is",
+  "version": "8.1.0",
+  "description": "Type check values",
+  "license": "MIT",
+  "repository": "sindresorhus/is",
+  "funding": "https://github.com/sindresorhus/is?sponsor=1",

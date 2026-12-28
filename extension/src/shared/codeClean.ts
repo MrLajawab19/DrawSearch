@@ -201,15 +201,24 @@ export function detectCode(text: string): DetectCodeResult {
   ) {
     score += 2.5;
   }
-  // YAML / structured key-value lines (2+ lines with colon key + nested indent or list item)
+  // YAML / structured key-value lines (nested/list OR >=2 flat key: value lines without prose periods)
   const yamlKeyLines = lines.filter((l) =>
     /^\s*(?:-\s+)?[a-zA-Z0-9_.-]+\s*:(?:\s+\S.*|\s*$)/.test(l),
   ).length;
-  if (
+  const isFlatYamlBlock =
     yamlKeyLines >= 2 &&
-    lines.some((l) => /^\s{2,}(?:-\s+)?[a-zA-Z0-9_.-]+\s*:/.test(l))
+    yamlKeyLines === lines.length &&
+    lines.every(
+      (l) =>
+        /^\s*(?:-\s+)?[a-z0-9_.-]+\s*:/i.test(l) &&
+        !/[.?!]$/.test(l.trim()),
+    );
+  if (
+    (yamlKeyLines >= 2 &&
+      lines.some((l) => /^\s{2,}(?:-\s+)?[a-zA-Z0-9_.-]+\s*:/.test(l))) ||
+    isFlatYamlBlock
   ) {
-    score += 2.5;
+    score += 3;
   }
   // Variable/field assignment patterns (= value, := value, "key": value)
   if (
@@ -238,8 +247,8 @@ export function detectCode(text: string): DetectCodeResult {
     score += 1.5;
   }
 
-  // 5. JSON-like key/value shape
-  if (/^\s*[{[]/.test(lines[0]) && /"[^"]+"\s*:/.test(fullText)) {
+  // 5. JSON-like key/value shape (allowing optional leading line numbers like "1  {")
+  if (/^\s*(?:\d+\s+)?[{[]/.test(lines[0]) && /["\u201C\u201D][^"\u201C\u201D]+["\u201C\u201D]\s*:/.test(fullText)) {
     score += 3;
   }
 
@@ -328,6 +337,7 @@ export function stripLineNumbers(text: string): string {
   // Detect right-aligned number column alignment (e.g., " 9 ..." vs "10 ...")
   let commonNumEnd = -1;
   let uniformNumEnd = true;
+  let minPostDelimSpaces = Number.POSITIVE_INFINITY;
   for (const line of lines) {
     if (line.trim().length === 0) continue;
     const info = parseLineNumberPrefix(line);
@@ -337,7 +347,16 @@ export function stripLineNumbers(text: string): string {
     } else if (commonNumEnd !== info.numEndIndex) {
       uniformNumEnd = false;
     }
+    const postMatch = info.rest.match(/^( +)/);
+    minPostDelimSpaces = Math.min(
+      minPostDelimSpaces,
+      postMatch ? postMatch[1].length : 0,
+    );
   }
+  const gutterStripSpaces =
+    Number.isFinite(minPostDelimSpaces) && minPostDelimSpaces >= 2
+      ? minPostDelimSpaces
+      : 0;
 
   return lines
     .map((line) => {
@@ -348,15 +367,20 @@ export function stripLineNumbers(text: string): string {
       if (!info) {
         return line;
       }
+      let stripped = info.rest;
       // Check if right-aligned digits share a uniform column end
       if (uniformNumEnd) {
         const afterDigits = line.slice(info.numEndIndex);
         const delim = afterDigits.match(/^[:.|)]?\s/);
         if (delim) {
-          return afterDigits.slice(delim[0].length);
+          stripped = afterDigits.slice(delim[0].length);
         }
       }
-      return info.rest;
+      if (gutterStripSpaces > 0) {
+        const leading = (stripped.match(/^( *)/) || ['', ''])[1].length;
+        stripped = stripped.slice(Math.min(gutterStripSpaces, leading));
+      }
+      return stripped;
     })
     .join('\n');
 }
@@ -427,12 +451,15 @@ export function fixIndentation(text: string): string {
   const levelMap = new Map<number, number>();
   let lastLevel = 0;
 
-  for (const ind of sortedUnique) {
+  for (let idx = 0; idx < sortedUnique.length; idx++) {
+    const ind = sortedUnique[idx];
     let snappedLevel = Math.max(1, Math.round(ind / unit));
-    if (snappedLevel <= lastLevel && ind > sortedUnique[sortedUnique.indexOf(ind) - 1]) {
-      // Only bump if gap is genuinely another nesting step (>= unit - 1)
-      const prevInd = sortedUnique[sortedUnique.indexOf(ind) - 1];
-      if (ind - prevInd >= unit - 1) {
+    if (idx > 0) {
+      const prevInd = sortedUnique[idx - 1];
+      const diff = ind - prevInd;
+      if (diff >= unit - 1 && diff < Math.max(unit + 2, unit * 1.75)) {
+        snappedLevel = lastLevel + 1;
+      } else if (snappedLevel <= lastLevel && diff >= unit - 1) {
         snappedLevel = lastLevel + 1;
       }
     }
@@ -795,10 +822,11 @@ export function fixSyntaxGlitches(
         const restTrim = line.slice(i + 1).trimStart();
         const nextNonSpace = restTrim[0] ?? '';
         const operatorValueCtx =
-          /(?:==|!=|<=|>=|[<>:[{=,]|\breturn|\bcase)$/.test(prevTrim) &&
-          (nextNonSpace === '' ||
-            /[,:;)\]=+\-*/%}]/.test(nextNonSpace) ||
-            restTrim.startsWith('=>'));
+          (/(?:==|!=|<=|>=|[<>:[{=,]|\breturn|\bcase)$/.test(prevTrim) &&
+            (nextNonSpace === '' ||
+              /[,:;)\]=+\-*/%}]/.test(nextNonSpace) ||
+              restTrim.startsWith('=>'))) ||
+          (prevTrim.endsWith('(') && (nextNonSpace === ')' || nextNonSpace === ','));
 
         if (insideDigits || operatorValueCtx) {
           out += '0';
@@ -1052,21 +1080,22 @@ export function guessLanguage(text: string): string {
     return 'unknown';
   }
 
-  // JSON (complete or partial multi-line "key": value block)
+  // JSON (complete or partial multi-line "key": value block, with optional leading line numbers)
+  const unnumberedForJson = stripLineNumbers(trimmed).trim();
   if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    (unnumberedForJson.startsWith('{') && unnumberedForJson.endsWith('}')) ||
+    (unnumberedForJson.startsWith('[') && unnumberedForJson.endsWith(']'))
   ) {
     try {
-      JSON.parse(trimmed);
+      JSON.parse(unnumberedForJson);
       return 'json';
     } catch {
-      if (/^\s*[{[]\s*\n?\s*["\u201C\u201D][^"\u201C\u201D]+["\u201C\u201D]\s*:/.test(trimmed)) {
+      if (/^\s*[{[]\s*\n?\s*["\u201C\u201D][^"\u201C\u201D]+["\u201C\u201D]\s*:/.test(unnumberedForJson)) {
         return 'json';
       }
     }
   }
-  const jsonKeyValueLines = trimmed
+  const jsonKeyValueLines = unnumberedForJson
     .split(/\r?\n/)
     .filter((l) =>
       /^\s*["\u201C\u201D][^"\u201C\u201D]+["\u201C\u201D]\s*:\s*\S+/.test(l),
@@ -1155,7 +1184,11 @@ export function guessLanguage(text: string): string {
     (/\bfunc\s+(?:\([^)]+\)\s*)?\w+\s*\([^)]*\)\s*(?:\([^)]*\)|[a-zA-Z0-9_*[\]]+)?\s*\{?/.test(
       trimmed,
     ) &&
-      (/\bfmt\./.test(trimmed) || /:=/m.test(trimmed) || /\bpackage\s+\w+/.test(trimmed)))
+      (/\bfmt\./.test(trimmed) ||
+        /:=/m.test(trimmed) ||
+        /\bpackage\s+\w+/.test(trimmed) ||
+        /\bswitch\s*\{?/.test(trimmed) ||
+        /\b(?:byte|rune)\b/.test(trimmed)))
   ) {
     return 'go';
   }
@@ -1181,6 +1214,8 @@ export function guessLanguage(text: string): string {
   if (
     /\binterface\s+\w+\s*\{/.test(trimmed) ||
     /:\s*(?:string|number|boolean|unknown|never|void)\b/.test(trimmed) ||
+    /\btypeof\s+import\s*\(/.test(trimmed) ||
+    /^\s*[A-Za-z_]\w*\s*:\s*typeof\b/m.test(trimmed) ||
     /\btype\s+\w+\s*=/.test(trimmed) ||
     /\b(?:Record|Promise|Array|Partial|Readonly)<[^>]+>/.test(trimmed)
   ) {
@@ -1221,7 +1256,14 @@ export function guessLanguage(text: string): string {
   if (
     !/[{};]/.test(trimmed) &&
     yamlPairs.length >= 2 &&
-    (hasNestedYaml || trimmedLines.some((l) => /^\s*-\s+\w+/.test(l)))
+    (hasNestedYaml ||
+      trimmedLines.some((l) => /^\s*-\s+\w+/.test(l)) ||
+      (yamlPairs.length === trimmedLines.length &&
+        trimmedLines.every(
+          (l) =>
+            /^\s*[a-z0-9_.-]+\s*:\s*\S+/i.test(l) &&
+            !/[.?!]$/.test(l.trim()),
+        )))
   ) {
     return 'yaml';
   }
@@ -1533,15 +1575,36 @@ export function cleanMixedText(
   const allWarnings: string[] = [];
   const outputParts: string[] = [];
 
+  const hasAnyProseSegment = resolved.some((s) => s.kind === 'prose');
   for (let i = 0; i < resolved.length; i++) {
     const seg = resolved[i];
-    const raw = seg.lines.join('\n');
+    let raw = seg.lines.join('\n');
     const prefix =
       i === 0
         ? '\n'.repeat(seg.blankLinesBefore)
         : '\n'.repeat(1 + seg.blankLinesBefore);
 
     if (seg.kind === 'code') {
+      // Strip box-padding offset on embedded code blocks inside mixed prose+code pages
+      if (hasAnyProseSegment) {
+        const nonEmpty = seg.lines.filter((l) => l.trim().length > 0);
+        const indents = nonEmpty.map((l) => (l.match(/^( *)/) || ['', ''])[1].length);
+        const minInd = indents.length > 0 ? Math.min(...indents) : 0;
+        const maxInd = indents.length > 0 ? Math.max(...indents) : 0;
+        if (minInd > 0) {
+          raw = seg.lines
+            .map((l) => {
+              if (l.trim().length === 0) return '';
+              const trimmedLeading = l.slice(minInd);
+              // Snap 1-space baseline OCR jitter when whole block is flat top-level
+              if (maxInd - minInd <= 1) {
+                return trimmedLeading.replace(/^ /, '');
+              }
+              return trimmedLeading;
+            })
+            .join('\n');
+        }
+      }
       const res = cleanText(raw, { forceCode: true });
       const offset = seg.startLine - 1;
       const changes = res.changes.map((c) => ({ ...c, line: c.line + offset }));

@@ -121,4 +121,18 @@ describe('OCR Layout: reconstructVisualLayout (FR-OCR-3)', () => {
     ];
     expect(reconstructVisualLayout(words, { spaceWidth: 10 })).toBe('id: number;');
   });
+
+  it('keeps baseline underscore (_) attached to the same line as adjacent tokens', () => {
+    const words: OcrWord[] = [
+      { text: '=>', confidence: 95, bbox: { x0: 40, y0: 20, x1: 60, y1: 31 } },
+      { text: 'None,', confidence: 95, bbox: { x0: 68, y0: 20, x1: 110, y1: 32 } },
+      { text: '_', confidence: 90, bbox: { x0: 24, y0: 32, x1: 32, y1: 34 } },
+      { text: '=>', confidence: 95, bbox: { x0: 40, y0: 79, x1: 52.6, y1: 86 } },
+      { text: 'None,', confidence: 95, bbox: { x0: 61.6, y0: 78, x1: 94.3, y1: 88.33 } },
+      { text: '_', confidence: 90, bbox: { x0: 24, y0: 87.67, x1: 31.6, y1: 89.33 } },
+    ];
+    expect(reconstructVisualLayout(words, { spaceWidth: 8 })).toBe(
+      '_ => None,\n_ => None,',
+    );
+  });
 });

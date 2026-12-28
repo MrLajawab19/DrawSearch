@@ -1,0 +1,5 @@
+curl -s https://api.local/health | jq ".status"
+{
+  "ok": true,
+  "workers": 2
+}

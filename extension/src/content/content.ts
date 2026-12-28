@@ -137,6 +137,7 @@ import {
 import {
   buildAdaptiveCodeCandidate,
   buildOcrCandidates,
+  buildPrimaryOcrCandidate,
   computeMeanWordConfidence,
   estimateMonospaceCharWidth,
   filterReliableOcrWordsWithReport,
@@ -2250,7 +2251,7 @@ class DrawSearchOverlay {
       }
 
       const ocrStartMs = performance.now();
-      const candidates = buildOcrCandidates(rawCrop).slice(0, OCR_MAX_PASSES);
+      const pass1Cand = buildPrimaryOcrCandidate(rawCrop);
 
       const sendCandidate = async (
         cand: OcrCandidate,
@@ -2298,7 +2299,6 @@ class DrawSearchOverlay {
       let pass1Gate: { totalWordCount: number; scoreResult: OcrScoreResult } | null = null;
       let lastFailure: OcrMessageResponse | null = null;
 
-      const pass1Cand = candidates[0];
       const resp1 = await sendCandidate(pass1Cand);
       if (
         sessionId !== this.activeOcrSessionId ||
@@ -2383,6 +2383,7 @@ class DrawSearchOverlay {
       }
 
       if (needExtra) {
+        const candidates = buildOcrCandidates(rawCrop).slice(0, OCR_MAX_PASSES);
         for (let i = 1; i < candidates.length; i++) {
           if (performance.now() - ocrStartMs >= OCR_TIME_BUDGET_MS) {
             console.debug(

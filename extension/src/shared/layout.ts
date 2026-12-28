@@ -92,13 +92,26 @@ function isSameVisualLine(word: OcrWord, line: VisualLineGroup): boolean {
   const overlap =
     Math.min(word.bbox.y1, line.maxY) - Math.max(word.bbox.y0, line.minY);
 
-  if (overlap <= 0) {
-    return false;
+  if (overlap > 0) {
+    // At least 40% vertical overlap with the shorter height
+    const minH = Math.min(wordHeight, lineHeight);
+    if (overlap >= minH * 0.4) {
+      return true;
+    }
   }
 
-  // At least 40% vertical overlap with the shorter height
-  const minH = Math.min(wordHeight, lineHeight);
-  return overlap >= minH * 0.4;
+  // Keep thin baseline punctuation (e.g. '_' or '.' sitting at line bottom) attached to its visual line
+  if (
+    lineHeight >= 6 &&
+    wordHeight <= Math.max(4, lineHeight * 0.35) &&
+    word.bbox.y0 >= line.minY &&
+    word.bbox.y0 <= line.maxY + Math.max(2, lineHeight * 0.2) &&
+    word.bbox.y1 <= line.maxY + Math.max(3, lineHeight * 0.25)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

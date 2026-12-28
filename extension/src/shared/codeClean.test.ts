@@ -338,4 +338,40 @@ describe('codeClean: cleanMixedText & multi-block segmentation', () => {
     expect(res.codeBlockCount).toBe(0);
     expect(res.cleaned).toBe(prose);
   });
+
+  it('detects standalone Go func/switch and TypeScript typeof import(), strips line gutters, and repairs useState(@)', () => {
+    const goFn = [
+      'func unhex(c byte) byte {',
+      '    switch {',
+      "    case '0' <= c && c <= '9':",
+      "        return c - '0'",
+      '    }',
+      '}',
+    ].join('\n');
+    expect(guessLanguage(goFn)).toBe('go');
+
+    const tsDiff =
+      "ListItem: typeof import('./components/ListItem.vue')['default']\nOldDocument: typeof import('./Old.vue')['default']";
+    expect(guessLanguage(tsDiff)).toBe('typescript');
+
+    expect(cleanText('useState(@);', { forceCode: true }).cleaned).toBe('useState(0);');
+    expect(stripLineNumbers('1      {\n2        "name": "a"\n3      }')).toBe(
+      '{\n  "name": "a"\n}',
+    );
+    expect(fixIndentation('jobs:\n  test:\n    steps:\n       - run: npm test')).toBe(
+      'jobs:\n  test:\n    steps:\n      - run: npm test',
+    );
+
+    const flatMixed = [
+      'First review the service retry configuration:',
+      ' service: drawsearch-ocr',
+      ' retries: 2',
+      ' timeout_ms: 1500',
+      'Then verify local offline assets:',
+      'npm run check:ocr-assets && npm test',
+    ].join('\n');
+    const flatRes = cleanMixedText(flatMixed);
+    expect(flatRes.codeBlockCount).toBe(2);
+    expect(flatRes.languages).toEqual(['yaml', 'shell']);
+  });
 });

@@ -3,7 +3,7 @@
  * Works cleanly in both browser extension contexts and Node evaluation scripts.
  */
 
-import { classifyCode, detectCode, guessLanguage } from './codeClean';
+import { checkBrackets, classifyCode, detectCode, guessLanguage } from './codeClean';
 
 export interface RgbaImage {
   data: Uint8ClampedArray;
@@ -260,12 +260,13 @@ export function chooseUpscale(
 export function chooseCodeUpscale(
   estimatedTextHeightPx: number,
   targetHeightPx = 32,
+  maxAllowedScale: 3 | 4 = 4,
 ): 1 | 2 | 3 | 4 {
   if (estimatedTextHeightPx <= 0 || !Number.isFinite(estimatedTextHeightPx)) {
     return 1;
   }
   const ideal = Math.round(targetHeightPx / estimatedTextHeightPx);
-  if (ideal >= 4) return 4;
+  if (ideal >= 4) return maxAllowedScale;
   if (ideal === 3) return 3;
   if (ideal === 2) return 2;
   return 1;
@@ -369,9 +370,82 @@ export function toBackgroundContrastGrayscale(image: RgbaImage): RgbaImage {
   return { data: out, width, height };
 }
 
+function isOpaqueGrayscale(data: Uint8ClampedArray): boolean {
+  const len = data.length;
+  const step = Math.max(4, Math.floor(len / 4096) * 4);
+  for (let i = 0; i < len; i += step) {
+    if (data[i] !== data[i + 1] || data[i] !== data[i + 2] || data[i + 3] !== 255) {
+      return false;
+    }
+  }
+  for (let i = 0; i < len; i += 4) {
+    if (data[i] !== data[i + 1] || data[i] !== data[i + 2] || data[i + 3] !== 255) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function upscaleGrayscaleSeparable(
+  src: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  xs: Int32Array,
+  xws: Float32Array,
+): RgbaImage {
+  const horiz = new Float32Array(srcH * dstW);
+  for (let y = 0; y < srcH; y++) {
+    const srcRow = y * srcW;
+    const dstRow = y * dstW;
+    for (let dx = 0; dx < dstW; dx++) {
+      const xOff = dx * 4;
+      const v =
+        src[(srcRow + xs[xOff]) * 4] * xws[xOff] +
+        src[(srcRow + xs[xOff + 1]) * 4] * xws[xOff + 1] +
+        src[(srcRow + xs[xOff + 2]) * 4] * xws[xOff + 2] +
+        src[(srcRow + xs[xOff + 3]) * 4] * xws[xOff + 3];
+      horiz[dstRow + dx] = v;
+    }
+  }
+
+  const out = new Uint8ClampedArray(dstW * dstH * 4);
+  for (let dy = 0; dy < dstH; dy++) {
+    const sy = ((dy + 0.5) / dstH) * srcH - 0.5;
+    const iy = Math.floor(sy);
+    const r0 = Math.max(0, Math.min(srcH - 1, iy - 1)) * dstW;
+    const r1 = Math.max(0, Math.min(srcH - 1, iy)) * dstW;
+    const r2 = Math.max(0, Math.min(srcH - 1, iy + 1)) * dstW;
+    const r3 = Math.max(0, Math.min(srcH - 1, iy + 2)) * dstW;
+    const wy0 = catmullRomWeight(sy - (iy - 1));
+    const wy1 = catmullRomWeight(sy - iy);
+    const wy2 = catmullRomWeight(sy - (iy + 1));
+    const wy3 = catmullRomWeight(sy - (iy + 2));
+
+    let dstIdx = dy * dstW * 4;
+    for (let dx = 0; dx < dstW; dx++) {
+      const v =
+        horiz[r0 + dx] * wy0 +
+        horiz[r1 + dx] * wy1 +
+        horiz[r2 + dx] * wy2 +
+        horiz[r3 + dx] * wy3;
+      const byte = v <= 0 ? 0 : v >= 255 ? 255 : (v + 0.5) | 0;
+      out[dstIdx] = byte;
+      out[dstIdx + 1] = byte;
+      out[dstIdx + 2] = byte;
+      out[dstIdx + 3] = 255;
+      dstIdx += 4;
+    }
+  }
+
+  return { data: out, width: dstW, height: dstH };
+}
+
 /**
  * Pure Catmull-Rom bicubic RGBA image upscaler (preserves thin strokes and
- * punctuation boundaries better than bilinear interpolation).
+ * punctuation boundaries better than bilinear interpolation). Uses a fast
+ * 2-pass separable kernel when input is opaque grayscale (R=G=B, A=255).
  */
 export function upscaleImage(image: RgbaImage, scale: number): RgbaImage {
   if (scale <= 1 || image.width <= 0 || image.height <= 0) {
@@ -387,7 +461,6 @@ export function upscaleImage(image: RgbaImage, scale: number): RgbaImage {
   const dstW = Math.max(1, Math.round(srcW * scale));
   const dstH = Math.max(1, Math.round(srcH * scale));
   const src = image.data;
-  const out = new Uint8ClampedArray(dstW * dstH * 4);
 
   const xs = new Int32Array(dstW * 4);
   const xws = new Float32Array(dstW * 4);
@@ -400,6 +473,12 @@ export function upscaleImage(image: RgbaImage, scale: number): RgbaImage {
       xws[dx * 4 + k] = catmullRomWeight(sx - (ix + kx));
     }
   }
+
+  if (isOpaqueGrayscale(src)) {
+    return upscaleGrayscaleSeparable(src, srcW, srcH, dstW, dstH, xs, xws);
+  }
+
+  const out = new Uint8ClampedArray(dstW * dstH * 4);
 
   for (let dy = 0; dy < dstH; dy++) {
     const sy = ((dy + 0.5) / dstH) * srcH - 0.5;
@@ -517,7 +596,9 @@ export function prepareCodeForOcr(image: RgbaImage): PreparedCodeOcrResult {
   steps.push('bg-distance-contrast');
 
   const estimatedTextHeight = estimateTextHeight(current);
-  const scale = chooseCodeUpscale(estimatedTextHeight);
+  const pixelCount = image.width * image.height;
+  const maxAllowedScale: 3 | 4 = pixelCount >= 85000 ? 3 : 4;
+  const scale = chooseCodeUpscale(estimatedTextHeight, 32, maxAllowedScale);
   if (scale > 1) {
     current = upscaleImage(current, scale);
     steps.push(`bicubic-upscale-${scale}x`);
@@ -734,20 +815,27 @@ function finalizePreparedGray(
 }
 
 /**
+ * Builds only the primary grayscale candidate (`gray`, PSM 3) so pass 1
+ * avoids wasting time preparing unused fallback candidates.
+ */
+export function buildPrimaryOcrCandidate(image: RgbaImage): OcrCandidate {
+  return {
+    id: 'gray',
+    psm: 3,
+    ...prepareForOcr(image),
+  };
+}
+
+/**
  * Builds up to 3 preprocessed OCR candidates:
  * 1. Standard grayscale pipeline (PSM 3)
  * 2. Inverted-polarity grayscale (PSM 11 sparse text)
  * 3. Highest-local-contrast RGB channel (PSM 11 sparse text)
  */
 export function buildOcrCandidates(image: RgbaImage): OcrCandidate[] {
-  const base = prepareForOcr(image);
-  const c1: OcrCandidate = {
-    id: 'gray',
-    psm: 3,
-    ...base,
-  };
+  const c1 = buildPrimaryOcrCandidate(image);
 
-  const grayInverted = prepareForOcr(image, { forceInvert: !base.isDark });
+  const grayInverted = prepareForOcr(image, { forceInvert: !c1.isDark });
   const c2: OcrCandidate = {
     id: 'gray-inverted',
     psm: 11,
@@ -785,9 +873,12 @@ export function buildAdaptiveCodeCandidate(image: RgbaImage): OcrCandidate {
 const CODE_SIGNAL_RE =
   /[{}[\];]|=>|->|::|:=|\b(?:def|func|fn|import|export|const|let|var|return|printf|println|Println|SELECT|match|async)\b/;
 
+const ADAPTIVE_ARTIFACT_RE = /[@\u00AE]|#[("'\s]|\{\)|\[\(\]/;
+
 /**
  * Triggers the adaptive code-specific OCR pass only when pass 1 shows
- * code cues OR small/dark-theme uncertainty (avoiding overhead on clean prose).
+ * code cues OR small/dark-theme uncertainty, while skipping clean high-confidence
+ * pass-1 reads that have no syntax artifacts or bracket imbalances.
  */
 export function shouldRunAdaptiveCodePass(
   pass1Meta: Pick<OcrCandidate, 'isDark' | 'estimatedTextHeight'>,
@@ -796,6 +887,25 @@ export function shouldRunAdaptiveCodePass(
   pass1Text?: string,
 ): boolean {
   const joined = pass1Text ?? pass1Words.map((w) => w.text).join(' ');
+  const looksClean =
+    pass1Score.garbageCount === 0 &&
+    !ADAPTIVE_ARTIFACT_RE.test(joined) &&
+    checkBrackets(joined).length === 0;
+
+  // Fast-path skip when Pass 1 already produced a crisp, high-confidence, bracket-balanced read
+  if (
+    looksClean &&
+    pass1Score.goodWordCount >= 4 &&
+    ((!pass1Meta.isDark &&
+      pass1Meta.estimatedTextHeight >= 9 &&
+      pass1Score.meanConfidence >= 88) ||
+      (pass1Meta.isDark &&
+        pass1Meta.estimatedTextHeight >= 11 &&
+        pass1Score.meanConfidence >= 92))
+  ) {
+    return false;
+  }
+
   if (
     detectCode(joined).confidence >= 0.22 ||
     guessLanguage(joined) !== 'unknown' ||
@@ -927,7 +1037,7 @@ export interface OcrScoreResult {
 }
 
 const CODE_WHITELIST_OPERATOR_CHAR_RE =
-  /^[=!<>+\-*/%:;,.()[\]{}&|^~@#"'`$\u2018\u2019\u201C\u201D]$/;
+  /^[=!<>+\-*/%:;,.()[\]{}&|^~_@#"'`$\u2018\u2019\u201C\u201D]$/;
 
 function hasUnprintableChar(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
