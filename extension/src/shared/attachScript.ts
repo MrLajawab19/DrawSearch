@@ -86,6 +86,7 @@ export async function attachImageToPage(
   const globalWindow = window as unknown as {
     __drawsearchAttachState?: InPageLockState;
     __drawsearchPendingDataUrl?: string;
+    __drawsearchPendingDataUrlTimer?: number;
     __drawsearchFirstInjectionMs?: number;
     __drawsearchActionCount?: number;
   };
@@ -123,10 +124,19 @@ export async function attachImageToPage(
   globalWindow.__drawsearchAttachState = 'running';
   alog(`in-page state ${priorLockState} -> running`);
 
-  const resolvedDataUrl =
+  let resolvedDataUrl =
     dataUrl || globalWindow.__drawsearchPendingDataUrl || '';
+  let cachedFile: File | null | undefined;
+  if (typeof globalWindow.__drawsearchPendingDataUrlTimer === 'number') {
+    window.clearTimeout(globalWindow.__drawsearchPendingDataUrlTimer);
+    delete globalWindow.__drawsearchPendingDataUrlTimer;
+  }
   if (dataUrl) {
     globalWindow.__drawsearchPendingDataUrl = dataUrl;
+    globalWindow.__drawsearchPendingDataUrlTimer = window.setTimeout(() => {
+      delete globalWindow.__drawsearchPendingDataUrl;
+      delete globalWindow.__drawsearchPendingDataUrlTimer;
+    }, 20000);
   }
 
   const toastWindow = window as unknown as {
@@ -348,7 +358,13 @@ export async function attachImageToPage(
           : 'idle';
     globalWindow.__drawsearchAttachState = nextState;
     if (nextState === 'done' || nextState === 'maybe-done') {
+      resolvedDataUrl = '';
+      cachedFile = null;
       delete globalWindow.__drawsearchPendingDataUrl;
+      if (typeof globalWindow.__drawsearchPendingDataUrlTimer === 'number') {
+        window.clearTimeout(globalWindow.__drawsearchPendingDataUrlTimer);
+        delete globalWindow.__drawsearchPendingDataUrlTimer;
+      }
     }
     alog(`in-page state running -> ${nextState} (actions=${actionsExecuted})`);
   };
@@ -1340,7 +1356,6 @@ export async function attachImageToPage(
     return new File([bytes], 'drawsearch-selection.png', { type: mimeType });
   };
 
-  let cachedFile: File | null | undefined;
   const getFile = (): File | null => {
     if (cachedFile === undefined) {
       cachedFile = buildFileFromDataUrl();

@@ -1399,6 +1399,15 @@ class DrawSearchOverlay {
       const { width, height } = this.getViewportSize();
       this.ctx.clearRect(0, 0, width, height);
     }
+    if (this.cropPreviewCanvas) {
+      const previewCtx = this.cropPreviewCanvas.getContext('2d');
+      previewCtx?.clearRect(
+        0,
+        0,
+        this.cropPreviewCanvas.width,
+        this.cropPreviewCanvas.height,
+      );
+    }
     if (this.selectionRectEl) {
       this.selectionRectEl.classList.add('hidden');
       this.selectionRectEl.classList.remove('reveal', 'moving');

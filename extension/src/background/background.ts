@@ -379,6 +379,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabAttachStates.set(tabId, state);
 
   const sentDataUrlForDocs = new Set<string>();
+  let pendingAttachDataUrl = dataUrl;
   let currentWindowId = windowId;
   let cleanedUp = false;
   let sawFirstUpdate = false;
@@ -411,6 +412,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       return;
     }
     cleanedUp = true;
+    pendingAttachDataUrl = '';
+    sentDataUrlForDocs.clear();
     chrome.tabs.onUpdated.removeListener(onUpdated);
     chrome.tabs.onRemoved.removeListener(onRemoved);
     clearTimeout(timerId);
@@ -484,7 +487,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     const docKey = (targetUrl || 'initial').split('#')[0];
     const shouldTransferDataUrl =
       sentDataUrlForDocs.size === 0 || !sentDataUrlForDocs.has(docKey);
-    const dataUrlArg = shouldTransferDataUrl ? dataUrl : '';
+    const dataUrlArg = shouldTransferDataUrl ? pendingAttachDataUrl : '';
     if (shouldTransferDataUrl) {
       sentDataUrlForDocs.add(docKey);
     }
