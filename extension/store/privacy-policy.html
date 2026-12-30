@@ -88,12 +88,15 @@
 <body>
   <main>
     <h1>DrawSearch Privacy Policy</h1>
-    <p class="meta">Version 1.0.0 &middot; Last updated: 2026-12-06</p>
+    <p class="meta">Version 1.0.1 &middot; Last updated: 2026-12-30</p>
 
     <p>
-      DrawSearch is designed to keep everything you view and capture private. Captures, cropped rectangle
-      images, and recognized text stay in your browser's memory and are never stored on disk, logged,
-      or sent anywhere automatically.
+      DrawSearch is designed to keep everything you view and capture private. Temporary screenshots, cropped
+      rectangle images, and recognized text are processed strictly in transient browser memory while an
+      interaction is active, and active references and canvas buffers are cleared when you dismiss the overlay
+      or complete an action. DrawSearch never saves captures to persistent storage (no disk writes,
+      <code>localStorage</code>, <code>sessionStorage</code>, <code>IndexedDB</code>, or Cache Storage), never
+      logs image content, and never transfers data externally unless you explicitly click an external action button.
     </p>
 
     <h2>1. Local Screen Capture &amp; Lazy Offline OCR</h2>
@@ -102,7 +105,7 @@
         <strong>No automatic network requests:</strong> When you start a capture or draw around part of a tab,
         DrawSearch takes a visible-tab screenshot only in temporary browser memory, snaps your selection to a
         rectangle, opens Image mode without running OCR or touching the network, performs selection-type hinting
-        and QR code decoding strictly locally in memory, and releases everything from memory when you press
+        and QR code decoding strictly locally in memory, and clears active image references and canvas buffers when you press
         <code>Esc</code> or close the overlay.
       </li>
       <li>
@@ -115,9 +118,11 @@
         <strong>Local-only clipboard copy:</strong> Clicking <strong>Copy image</strong> (or pressing <code>Ctrl+C</code>) in Image mode, clicking <strong>Copy text</strong> / <strong>Copy Markdown</strong> in Text mode, or clicking <strong>Copy debug info</strong> on an optional auto-attach status toast writes strictly to your local clipboard &mdash; nothing is sent anywhere. Debug info is generated only on click and contains timing/action diagnostics plus a shallow structural snapshot of the composer container (up to 60 nodes, tag names, role, type, test IDs, and <code>aria-label</code> truncated to 40 characters &mdash; never text content, input values, URLs, or images).
       </li>
       <li>
-        <strong>Preference-only storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to
-        remember your preferred default AI assistant (Claude or ChatGPT) configured on the Settings page. It never
-        stores screenshots, cropped images, recognized text, URLs, cookies, analytics, or telemetry.
+        <strong>Preference-only persistent storage:</strong> DrawSearch uses <code>chrome.storage.sync</code> solely to
+        remember your preferred default AI assistant (Claude or ChatGPT) configured on the Settings page. Temporary
+        screenshot handoff payloads remain in memory only (auto-expiring or cleared immediately on consumption) and
+        DrawSearch never persistently stores screenshots, cropped images, recognized text, URLs, cookies, analytics,
+        or telemetry.
       </li>
     </ul>
 
