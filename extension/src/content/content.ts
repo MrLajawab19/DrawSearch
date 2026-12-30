@@ -447,7 +447,7 @@ class DrawSearchOverlay {
           <span id="disclosure-prefix">Copies selection PNG to clipboard and opens </span><strong id="disclosure-destination">Claude</strong><span id="disclosure-suffix"> only when you click.</span>
         </div>
         <div class="panel-footer">
-          <span id="footer-hint" class="footer-hint"><kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks Claude · <kbd>Esc</kbd> clears selection</span>
+          <span id="footer-hint" class="footer-hint"><kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks Claude · <kbd>Esc</kbd> close</span>
         </div>
       </div>
     `;
@@ -737,9 +737,9 @@ class DrawSearchOverlay {
     }
     const defaultLabel = getDestinationLabel(this.defaultAiDestination);
     if (this.panelMode === 'text') {
-      this.footerHintEl.innerHTML = `<kbd>Enter</kbd> / <kbd>Ctrl+C</kbd> copy text · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> back to image`;
+      this.footerHintEl.innerHTML = `<kbd>Enter</kbd> / <kbd>Ctrl+C</kbd> copy text · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> close`;
     } else {
-      this.footerHintEl.innerHTML = `<kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> clears selection`;
+      this.footerHintEl.innerHTML = `<kbd>Ctrl+C</kbd> copy image · <kbd>Enter</kbd> in question asks ${defaultLabel} · <kbd>Esc</kbd> close`;
     }
   }
 
@@ -782,8 +782,22 @@ class DrawSearchOverlay {
       this.wordRenderFrameId = null;
     }
 
+    if (this.activePointerId !== null) {
+      try {
+        this.overlayRoot?.releasePointerCapture(this.activePointerId);
+      } catch {
+        // Ignore if capture was not held by overlayRoot
+      }
+      try {
+        this.panelHeaderEl?.releasePointerCapture(this.activePointerId);
+      } catch {
+        // Ignore if capture was not held by panelHeaderEl
+      }
+    }
+
     this.unbindEvents();
     this.clearSelection();
+    this.isShiftMode = false;
 
     if (this.captureImage) {
       this.captureImage.src = '';
@@ -3645,15 +3659,15 @@ class DrawSearchOverlay {
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
+    if (!this.isOpen()) {
+      return;
+    }
+
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      const action = getEscapeAction(this.panelMode);
-      if (action === 'to-image') {
-        this.returnToImageMode();
-      } else if (action === 'clear-selection') {
-        this.clearSelection();
-      } else {
+      event.stopImmediatePropagation();
+      if (getEscapeAction(this.panelMode) === 'close') {
         this.close();
       }
       return;

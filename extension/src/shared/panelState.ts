@@ -43,13 +43,7 @@ export interface PanelVisibilityState {
   canCopyImage: boolean;
 }
 
-export function getEscapeAction(mode: PanelMode): EscapeAction {
-  if (mode === 'text') {
-    return 'to-image';
-  }
-  if (mode === 'image') {
-    return 'clear-selection';
-  }
+export function getEscapeAction(_mode: PanelMode): EscapeAction {
   return 'close';
 }
 

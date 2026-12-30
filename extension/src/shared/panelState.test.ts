@@ -19,9 +19,9 @@ describe('panelState: shouldShowClassifierHint', () => {
 });
 
 describe('panelState: getEscapeAction', () => {
-  it('maps Esc to return to image mode, clear selection, or close overlay', () => {
-    expect(getEscapeAction('text')).toBe('to-image');
-    expect(getEscapeAction('image')).toBe('clear-selection');
+  it('dismisses the entire overlay on a single Esc press from any mode', () => {
+    expect(getEscapeAction('text')).toBe('close');
+    expect(getEscapeAction('image')).toBe('close');
     expect(getEscapeAction('idle')).toBe('close');
   });
 });
